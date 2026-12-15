@@ -1,6 +1,6 @@
 ---
 name: check-my-answer
-description: Check my answers in every module: run its tests, grade each question against the linked docs page, give hints instead of solutions, and suggest what to review. 
+description: "Check my answers in every module: run its tests, grade each question against the linked docs page, give hints instead of solutions, and suggest what to review."
 ---
 
 # check my answer
