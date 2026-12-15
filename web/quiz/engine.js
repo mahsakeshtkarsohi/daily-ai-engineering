@@ -1,0 +1,109 @@
+(function (root) {
+  'use strict';
+
+  function getModuleQuestions(module, sectionId) {
+    const questions = module.questions || [];
+    return sectionId == null ? [...questions] : questions.filter(question => question.sectionId === sectionId);
+  }
+
+  function summarizeSections(questions) {
+    const sections = new Map();
+    for (const { sectionId, sectionTitle } of questions) {
+      const section = sections.get(sectionId) || { id: sectionId, title: sectionTitle, total: 0 };
+      section.total++;
+      sections.set(sectionId, section);
+    }
+    return [...sections.values()];
+  }
+
+  function gradeQuiz(questions, answersMap) {
+    const sections = new Map();
+    let answered = 0;
+    let correct = 0;
+    const details = questions.map(question => {
+      const value = answersMap instanceof Map ? answersMap.get(question.id) :
+        answersMap && Object.prototype.hasOwnProperty.call(answersMap, question.id) ? answersMap[question.id] : undefined;
+      const selectedIndex = Number.isInteger(value) && value >= 0 && value < question.options.length ? value : null;
+      const isCorrect = selectedIndex === question.correctIndex;
+      const section = sections.get(question.sectionId) || {
+        title: question.sectionTitle, total: 0, answered: 0, correct: 0, percentage: 0
+      };
+      sections.set(question.sectionId, section);
+      section.total++;
+      if (selectedIndex !== null) { answered++; section.answered++; }
+      if (isCorrect) { correct++; section.correct++; }
+      return { question, selectedIndex, isCorrect };
+    });
+    const percentage = (score, total) => total ? Math.round(100 * score / total) : 0;
+    for (const section of sections.values()) {
+      section.percentage = percentage(section.correct, section.total);
+    }
+    const bySection = Object.fromEntries(sections);
+    return { total: questions.length, answered, correct, percentage: percentage(correct, questions.length), bySection, details };
+  }
+
+  function getMissedQuestions(gradeResult) {
+    return gradeResult.details.filter(detail => !detail.isCorrect).map(detail => detail.question);
+  }
+
+  // Return readable errors; an empty array means the catalog is valid.
+  function validateCatalog(catalog) {
+    const errors = [];
+    const text = value => typeof value === 'string' && value.trim().length > 0;
+    const reference = ref => text(ref?.title) && text(ref.url) && /^https:\/\/[^\s/]+/.test(ref.url);
+    const statuses = new Set(['active', 'coming_soon']);
+    function checkId(item, ids, label) {
+      if (!text(item?.id) || ids.has(item.id)) errors.push(`${label}: missing or duplicate ID.`);
+      else ids.add(item.id);
+    }
+    if (!Array.isArray(catalog?.courses) || !catalog.courses.length) return ['Catalog needs at least one course.'];
+    const courseIds = new Set();
+    for (const course of catalog.courses) {
+      checkId(course, courseIds, 'Course');
+      if (!text(course?.title) || !statuses.has(course.status)) errors.push('Course needs a title and valid status.');
+      if (!Array.isArray(course?.modules) || (course.status === 'active' && !course.modules.length)) {
+        errors.push('Course needs a module list; active courses need at least one module.');
+        continue;
+      }
+      const moduleIds = new Set();
+      for (const mod of course.modules) {
+        const label = mod?.id || 'Module';
+        checkId(mod, moduleIds, label);
+        if (!text(mod?.title) || !statuses.has(mod.status)) errors.push(`${label}: invalid title or status.`);
+        if (mod?.status !== 'active') continue;
+        if (!Array.isArray(mod.references) || !mod.references.length || !mod.references.every(reference)) {
+          errors.push(`${label}: missing or invalid module references.`);
+        }
+        if (!Array.isArray(mod.questions) || !mod.questions.length) {
+          errors.push(`${label}: active module needs questions.`);
+          continue;
+        }
+        const questionIds = new Set();
+        const sectionTitles = new Map();
+        for (const question of mod.questions) {
+          const name = `${label}/${question?.id || 'question'}`;
+          checkId(question, questionIds, name);
+          if (!question) continue;
+          const { sectionId, sectionTitle, prompt, code, options, correctIndex, explanation } = question;
+          if (!text(sectionId) || !text(sectionTitle) || !text(prompt) || !text(explanation) ||
+              (code !== undefined && !text(code))) errors.push(`${name}: missing or invalid question text.`);
+          if (sectionTitles.has(sectionId) && sectionTitles.get(sectionId) !== sectionTitle) {
+            errors.push(`${name}: inconsistent section title.`);
+          }
+          sectionTitles.set(sectionId, sectionTitle);
+          if (!Array.isArray(options) || options.length !== 4 || ![...options].every(text) ||
+              new Set(options.map(option => typeof option === 'string' ? option.trim() : option)).size !== 4) {
+            errors.push(`${name}: expected four distinct options.`);
+          }
+          if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex > 3) errors.push(`${name}: invalid correct index.`);
+          if (!reference(question.reference)) errors.push(`${name}: invalid reference.`);
+        }
+      }
+    }
+    return errors;
+  }
+
+  const engine = { getModuleQuestions, summarizeSections, gradeQuiz, getMissedQuestions, validateCatalog };
+  if (root) root.QuizEngine = engine;
+  if (typeof module !== 'undefined' && module.exports) module.exports = engine;
+})(typeof window !== 'undefined' ? window : null);
