@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const catalog = window.COURSE_CATALOG;
+  const catalog = window.QUIZ_CATALOG;
   const { getQuestionKind, getModuleQuestions, summarizeSections, gradeQuiz, getMissedQuestions, validateCatalog } = window.QuizEngine;
   const python = window.PythonRunner;
   const RUNNER_MISSING = 'Python execution is unavailable because the Python runner failed to load. Reload the page to try again.';
@@ -10,6 +10,8 @@
   const headerActions = document.getElementById('header-actions');
   const letters = 'ABCD';
   const progress = window.QuizStorage.createProgressStore();
+  const recordId = module => module.recordId ?? module.id;
+  const moduleProgress = (course, module) => progress.getModuleProgress(course.id, recordId(module));
   // A missing or blocked leaderboard script must not break Results or Leaderboard.
   const LEADERBOARD_UNAVAILABLE = 'The shared leaderboard is not configured.';
   const leaderboard = window.QuizLeaderboard ?? {
@@ -24,6 +26,27 @@
     resultOwner: null, share: null,
     leaderboard: { courseId: '', moduleId: '', scope: 'full', status: 'idle', entries: [], error: '' },
   };
+
+  function setupTheme() {
+    const { dataset } = document.documentElement;
+    const select = document.getElementById('theme-select');
+    const preference = window.matchMedia('(prefers-color-scheme: dark)');
+    const resolveSystem = () => {
+      if (dataset.theme === 'system') dataset.resolvedTheme = preference.matches ? 'dark' : 'light';
+    };
+    select.value = dataset.theme;
+    preference.addEventListener('change', resolveSystem);
+    resolveSystem();
+    select.addEventListener('change', () => {
+      const theme = select.value;
+      dataset.theme = theme;
+      if (theme === 'system') resolveSystem();
+      else dataset.resolvedTheme = theme;
+      try {
+        localStorage.setItem('dailyAiEngineering.theme.v1', theme);
+      } catch { /* Theme still applies for this page. */ }
+    });
+  }
 
   function bestScoreLabel(best) {
     if (best?.full) return `Best full quiz: ${best.full.percentage}%`;
@@ -118,42 +141,47 @@
 
   function renderCatalog() {
     const active = catalog.courses.filter(course => course.status === 'active');
-    const courseNodes = addTiers(catalog.courses.map(course => {
-      const activeModules = course.modules.filter(module => module.status === 'active');
-      const scores = activeModules.map(module => getBestPercent(progress.getModuleProgress(course.id, module.id)?.best)).filter(score => score != null);
-      const best = scores.length ? Math.max(...scores) : null;
-      return { ...course, best, status: graphStatus(course.status === 'active', best), subtitle: course.status === 'active'
-        ? `${activeModules.length} of ${course.modules.length} modules available` : course.description };
-    }));
+    const nodes = [];
+    const cards = [];
+    for (const course of active) {
+      const modules = course.modules.filter(module => module.status === 'active');
+      const moduleIds = new Set(modules.map(module => module.id));
+      nodes.push({ id: course.id, prerequisites: (course.prerequisites ?? []).filter(id => active.some(item => item.id === id)),
+        title: course.title, subtitle: `${modules.length} ${modules.length === 1 ? 'module' : 'modules'}`, status: 'active',
+        open: () => {
+          if (modules.length === 1) showModule(course, modules[0]);
+          else {
+            const list = document.getElementById(`course-${course.id}`);
+            list?.focus();
+            list?.scrollIntoView({ block: 'nearest' });
+          }
+        } });
+      const moduleCards = modules.map(module => {
+        const saved = moduleProgress(course, module);
+        const best = getBestPercent(saved?.best);
+        const questions = getModuleQuestions(module);
+        const code = questions.filter(question => getQuestionKind(question) === 'code').length;
+        const open = () => showModule(course, module);
+        nodes.push({ id: module.id, prerequisites: [course.id, ...(module.prerequisites ?? []).filter(id => moduleIds.has(id))],
+          title: module.title, subtitle: `${questions.length} questions · ${code} coding exercises`,
+          best, status: graphStatus(true, best), open });
+        return el('li', { class: 'module-row' },
+          el('div', {}, el('h3', {}, module.title), el('p', { class: 'muted' }, module.description)),
+          el('div', { class: 'module-actions' },
+            pill(bestScoreLabel(saved?.best), 'accent'),
+            pill(saved?.latest ? `Last attempt: ${saved.latest.percentage}%` : 'No attempts yet'),
+            button('Open Module', open)));
+      });
+      const headingId = `course-${course.id}`;
+      cards.push(el('section', { class: 'panel', 'aria-labelledby': headingId },
+        el('h2', { id: headingId, tabindex: '-1' }, modules.length === 1 ? 'Module 1' : `${course.title} modules`),
+        el('ul', { class: 'module-list' }, moduleCards)));
+    }
     return [
-      hero('Learning catalog', 'Daily AI Engineering', 'Build confidence in Python, APIs, and AI engineering one concept at a time.'),
-      roadmapPanel('course-roadmap', 'Course Roadmap', 'Follow the arrows to see which skills build on each other. Select an available course to explore its modules.',
-        courseNodes, id => document.getElementById(`course-${id}`)?.focus()),
-      ...active.map(course => {
-        const modules = addTiers(course.modules.map(module => {
-          const best = getBestPercent(progress.getModuleProgress(course.id, module.id)?.best);
-          const questions = getModuleQuestions(module);
-          const code = questions.filter(question => getQuestionKind(question) === 'code').length;
-          return { ...module, best, status: graphStatus(module.status === 'active', best),
-            subtitle: questions.length ? `${questions.length} Qs · ${code} Code` : module.description };
-        }));
-        return el('section', { class: 'stack', 'aria-labelledby': `course-${course.id}` },
-          el('h2', { id: `course-${course.id}`, tabindex: '-1' }, course.title),
-          el('p', { class: 'muted' }, course.description),
-          roadmapPanel(`module-roadmap-${course.id}`, course.id === 'fastapi' ? 'FastAPI Module Roadmap' : 'Module Roadmap',
-            'Start an available module or preview the topics that come next.', modules,
-            id => showModule(course, course.modules.find(module => module.id === id))),
-          el('article', { class: 'panel' }, el('h3', {}, 'Module list'),
-            el('ol', { class: 'module-list' }, course.modules.map(module => {
-              const best = progress.getModuleProgress(course.id, module.id)?.best;
-              return el('li', { class: 'module-row' },
-                el('div', {}, el('h4', {}, module.title), el('p', { class: 'muted' }, module.description)),
-                module.status === 'active'
-                  ? el('div', { class: 'module-actions' }, pill(bestScoreLabel(best), 'accent'),
-                    button(/^(Module \d+)/.test(module.title) ? `Open ${module.title.split(':')[0]}` : 'Open module', () => showModule(course, module)))
-                  : pill('Coming soon'));
-            }))));
-      })
+      hero('Learning catalog', 'Daily AI Engineering', 'Build Python APIs with FastAPI, starting with type hints and Pydantic.'),
+      roadmapPanel('course-roadmap', 'Course Roadmap', 'Select a course or module to start learning.',
+        addTiers(nodes), node => node.open()),
+      ...cards,
     ];
   }
 
@@ -161,7 +189,7 @@
     const all = getModuleQuestions(state.module);
     const codeCount = all.filter(question => getQuestionKind(question) === 'code').length;
     const sections = summarizeSections(all);
-    const best = progress.getModuleProgress(state.course.id, state.module.id)?.best;
+    const best = moduleProgress(state.course, state.module)?.best;
     const select = el('select', { id: 'section-select' },
       el('option', { value: '' }, 'Choose a section'),
       sections.map(({ id, title, total }) => {
@@ -174,7 +202,7 @@
       state.section = select.value || null;
       start.disabled = !select.value;
     });
-    const moduleNumber = state.module.title.match(/^Module \d+/)?.[0] || 'module';
+    const moduleNumber = state.module.id.match(/^module-(\d+)$/)?.[1];
     const sectionGraph = state.module.sectionGraph?.map(node => {
       const section = sections.find(section => section.id === node.id);
       const code = all.filter(question => question.sectionId === node.id && getQuestionKind(question) === 'code').length;
@@ -184,7 +212,7 @@
     });
     return [breadcrumb(), hero(state.course.title, state.module.title, state.module.description), referenceBar(),
       ...(sectionGraph ? [roadmapPanel('section-roadmap', 'Section Skill Tree',
-        'Select any section to start practicing. The arrows are a suggested learning order, not a requirement.', sectionGraph, startQuiz)] : []),
+        'Select any section to start practicing. The arrows are a suggested learning order, not a requirement.', sectionGraph, node => startQuiz(node.id))] : []),
       el('section', { class: 'panel start-panel', 'aria-labelledby': 'start-title' },
         el('h2', { id: 'start-title' }, 'Choose what to practice'),
         el('p', { class: 'muted' }, 'Work through the whole module or review one topic. You\u2019ll see your score and explanations only after you submit.'),
@@ -192,7 +220,7 @@
           el('div', { class: 'start-choice' }, el('h3', {}, 'Full module'),
             el('p', { class: 'muted' }, `${sections.length} sections \u00b7 ${all.length} questions`),
             codeCount ? el('p', {}, pill(`${codeCount} hands-on coding ${codeCount === 1 ? 'exercise' : 'exercises'}`, 'accent')) : null,
-            button(`Start Full ${moduleNumber} (${all.length} questions)`, () => startQuiz(null))),
+            button(`Start full ${moduleNumber ? `Module ${moduleNumber}` : 'module'} (${all.length} questions)`, () => startQuiz(null))),
           el('div', { class: 'start-choice' }, el('label', { for: 'section-select' }, 'Practice a specific section'), select, start)))];
   }
 
@@ -438,7 +466,7 @@
     state.result = gradeQuiz(quiz.questions, quiz.answers);
     const { sectionId, retry } = quiz;
     state.resultOwner = progress.getActiveUser();
-    state.saved = progress.saveResult(state.course.id, state.module.id, { sectionId, retry }, state.result);
+    state.saved = progress.saveResult(state.course.id, recordId(state.module), { sectionId, retry }, state.result);
     state.share = { status: 'idle', message: '', username: state.resultOwner.isGuest ? '' : state.resultOwner.name };
     state.filter = 'all';
     show('results');
@@ -481,7 +509,7 @@
   function renderHeader() {
     const user = progress.getActiveUser();
     const attempted = leaderboardModules.filter(({ course, module }) =>
-      progress.getModuleProgress(course.id, module.id)?.latest).length;
+      moduleProgress(course, module)?.latest).length;
     headerProgress.textContent = attempted ? `${attempted} ${attempted === 1 ? 'module' : 'modules'} practiced` : 'No quizzes submitted yet';
     headerActions.replaceChildren(
       button(user.isGuest ? 'Guest (private)' : `User: ${user.name}`, openProfileDialog, 'header-button',
@@ -594,7 +622,7 @@
       }
       const { correct, total, percentage } = state.result;
       const { username: name } = validated;
-      const entry = { username: name, courseId: state.course.id, moduleId: state.module.id,
+      const entry = { username: name, courseId: state.course.id, moduleId: recordId(state.module),
         scope: resultScope, correct, total, percentage };
       if (progress.getActiveUser().isGuest) {
         // Choose a local profile for future quizzes, without copying Guest's result.
@@ -656,7 +684,8 @@
     const request = { ...old, status: 'loading', entries: [], error: '' };
     state.leaderboard = request;
     updateLeaderboardResults();
-    const response = await leaderboard.fetchLeaderboard(request);
+    const module = leaderboardModules.find(item => item.course.id === request.courseId && item.module.id === request.moduleId)?.module;
+    const response = await leaderboard.fetchLeaderboard({ ...request, moduleId: module ? recordId(module) : request.moduleId });
     if (state.leaderboard !== request) return;
     request.status = response.ok ? 'ready' : 'error';
     request.entries = response.entries;
@@ -776,11 +805,28 @@
   }
 
   function show(view) {
+    if (view === 'module' || view === 'catalog') {
+      const url = new URL(window.location.href);
+      url.hash = view === 'module' ? `/course/${state.course.id}/module/${state.module.id}` : '';
+      if (url.href !== window.location.href) window.history.pushState(null, '', url);
+    }
     state.view = view;
     render('#view-title');
     window.scrollTo(0, 0);
   }
 
+  function renderRoute(focus = false) {
+    const match = window.location.hash.match(/^#\/course\/([^/]+)\/module\/([^/]+)$/);
+    const target = match && leaderboardModules.find(({ course, module }) => course.id === match[1] && module.id === match[2]);
+    state.course = target?.course ?? null;
+    state.module = target?.module ?? null;
+    state.section = null;
+    state.view = target ? 'module' : 'catalog';
+    render(focus ? '#view-title' : undefined);
+    if (focus) window.scrollTo(0, 0);
+  }
+
+  setupTheme();
   const errors = validateCatalog(catalog);
   if (errors.length) {
     console.error('Invalid course catalog:', errors);
@@ -794,6 +840,12 @@
     show('catalog');
   });
 
+  document.querySelector('.skip-link').addEventListener('click', event => {
+    event.preventDefault();
+    app.focus();
+  });
+  window.addEventListener('hashchange', () => renderRoute(true));
+
   document.addEventListener('keydown', event => {
     if (state.view !== 'quiz' || state.quiz.submitting || getQuestionKind(currentQuestion()) === 'code' ||
         event.ctrlKey || event.metaKey || event.altKey || event.repeat ||
@@ -805,5 +857,5 @@
     chooseAnswer(/[1-4]/.test(key) ? Number(key) - 1 : letters.indexOf(key));
   });
 
-  render();
+  renderRoute();
 })();

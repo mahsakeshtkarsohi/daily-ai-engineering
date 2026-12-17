@@ -4,7 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="A practical learning roadmap and interactive quizzes for Python, FastAPI, and AI engineering.">
+  <meta name="color-scheme" content="light dark">
   <title>Daily AI Engineering</title>
+  <script>
+    (() => {
+      let theme = 'system';
+      try {
+        const saved = localStorage.getItem('dailyAiEngineering.theme.v1');
+        if (saved === 'light' || saved === 'dark') theme = saved;
+      } catch { /* Storage may be unavailable. */ }
+      const { dataset } = document.documentElement;
+      dataset.theme = theme;
+      dataset.resolvedTheme = theme === 'system'
+        ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        : theme;
+    })();
+  </script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.18/lib/codemirror.min.css">
   <link rel="stylesheet" href="./styles/main.css">
   <script src="./catalog/fastapi-module-1.js" defer></script>
@@ -35,6 +50,13 @@
       <div class="header-controls">
         <p class="header-progress" id="header-progress"></p>
         <nav class="header-actions" id="header-actions" aria-label="Profile and leaderboard"></nav>
+        <label class="theme-control" for="theme-select">Theme
+          <select id="theme-select" aria-label="Theme">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
       </div>
     </div>
   </header>

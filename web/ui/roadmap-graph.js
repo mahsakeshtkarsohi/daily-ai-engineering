@@ -63,8 +63,8 @@
       card.type = 'button';
       card.className = `graph-node is-${node.status}`;
       const locked = node.status === 'coming-soon';
-      if (locked) card.setAttribute('aria-disabled', 'true');
-      else card.addEventListener('click', () => onOpen(node.id));
+      card.disabled = locked;
+      if (!locked) card.addEventListener('click', () => onOpen(node));
       const dot = html('graph-dot', undefined, 'span');
       dot.setAttribute('aria-hidden', 'true');
       const title = document.createElement('strong');
