@@ -7,9 +7,23 @@
   const RUNNER_MISSING = 'Python execution is unavailable because the Python runner failed to load. Reload the page to try again.';
   const app = document.getElementById('app');
   const headerProgress = document.getElementById('header-progress');
+  const headerActions = document.getElementById('header-actions');
   const letters = 'ABCD';
   const progress = window.QuizStorage.createProgressStore();
-  const state = { view: 'catalog', course: null, module: null, section: null, quiz: null, result: null, filter: 'all' };
+  // A missing or blocked leaderboard script must not break Results or Leaderboard.
+  const LEADERBOARD_UNAVAILABLE = 'The shared leaderboard is not configured.';
+  const leaderboard = window.QuizLeaderboard ?? {
+    isConfigured: () => false,
+    submitScore: async () => ({ ok: false, error: LEADERBOARD_UNAVAILABLE }),
+    fetchLeaderboard: async () => ({ ok: false, entries: [], error: LEADERBOARD_UNAVAILABLE }),
+  };
+  const leaderboardModules = catalog.courses.flatMap(course => course.status === 'active'
+    ? course.modules.filter(module => module.status === 'active').map(module => ({ course, module })) : []);
+  const state = {
+    view: 'catalog', course: null, module: null, section: null, quiz: null, result: null, filter: 'all',
+    resultOwner: null, share: null,
+    leaderboard: { courseId: '', moduleId: '', scope: 'full', status: 'idle', entries: [], error: '' },
+  };
 
   function bestScoreLabel(best) {
     if (best?.full) return `Best full quiz: ${best.full.percentage}%`;
@@ -62,34 +76,84 @@
       includeModule ? button('Back to Module', () => show('module'), 'text') : null);
   }
 
+  const activeGraphs = [];
+  let activeEditor = null;
+  let mountEditor = null;
+  let refreshEditor = null;
+
+  function showModule(course, module) {
+    state.course = course;
+    state.module = module;
+    state.section = null;
+    show('module');
+  }
+
+  function getBestPercent(best) {
+    if (best?.full) return best.full.percentage;
+    const scores = Object.values(best ?? {}).map(score => score.percentage);
+    return scores.length ? Math.max(...scores) : null;
+  }
+
+  function graphStatus(active, best) {
+    return !active ? 'coming-soon' : best === 100 ? 'complete' : best != null ? 'practiced' : 'active';
+  }
+
+  function addTiers(items) {
+    const byId = new Map(items.map(item => [item.id, item]));
+    const tiers = new Map();
+    function tierOf(item) {
+      if (!tiers.has(item.id)) tiers.set(item.id, Math.max(0, ...(item.prerequisites ?? []).map(id => tierOf(byId.get(id)) + 1)));
+      return tiers.get(item.id);
+    }
+    return items.map(item => ({ ...item, tier: tierOf(item), prerequisites: item.prerequisites ?? [] }));
+  }
+
+  function roadmapPanel(id, title, description, nodes, onOpen) {
+    const host = el('div', { class: 'graph-scroll' });
+    activeGraphs.push(window.RoadmapGraph.mount(host, { nodes, label: title, onOpen }));
+    const titleId = `${id}-title`;
+    return el('section', { id, class: 'panel roadmap-panel', 'aria-labelledby': titleId }, el('h2', { id: titleId }, title),
+      el('p', { class: 'muted' }, description), host);
+  }
+
   function renderCatalog() {
     const active = catalog.courses.filter(course => course.status === 'active');
-    const roadmap = catalog.courses.filter(course => course.status === 'coming_soon');
+    const courseNodes = addTiers(catalog.courses.map(course => {
+      const activeModules = course.modules.filter(module => module.status === 'active');
+      const scores = activeModules.map(module => getBestPercent(progress.getModuleProgress(course.id, module.id)?.best)).filter(score => score != null);
+      const best = scores.length ? Math.max(...scores) : null;
+      return { ...course, best, status: graphStatus(course.status === 'active', best), subtitle: course.status === 'active'
+        ? `${activeModules.length} of ${course.modules.length} modules available` : course.description };
+    }));
     return [
       hero('Learning catalog', 'Daily AI Engineering', 'Build confidence in Python, APIs, and AI engineering one concept at a time.'),
-      el('section', { class: 'stack', 'aria-labelledby': 'active-title' },
-        el('h2', { id: 'active-title' }, 'Available now'),
-        active.map(course => el('article', { class: 'panel' },
-          el('div', { class: 'course-heading' }, el('div', {},
-            el('h3', {}, course.title), el('p', { class: 'muted' }, course.description)), pill('Active course', 'accent')),
-          el('ol', { class: 'module-list' }, course.modules.map(module => {
-            const best = progress.getModuleProgress(course.id, module.id)?.best;
-            return el('li', { class: 'module-row' },
-              el('div', {}, el('h4', {}, module.title), el('p', { class: 'muted' }, module.description)),
-              module.status === 'active'
-                ? el('div', { class: 'module-actions' }, pill(bestScoreLabel(best), 'accent'),
-                  button(/^(Module \d+)/.test(module.title) ? `Open ${module.title.split(':')[0]}` : 'Open module', () => {
-                    state.course = course;
-                    state.module = module;
-                    state.section = null;
-                    show('module');
-                  }))
-                : pill('Coming soon'));
-          }))))),
-      el('section', { class: 'stack', 'aria-labelledby': 'roadmap-title' },
-        el('h2', { id: 'roadmap-title' }, 'On the roadmap'),
-        el('div', { class: 'roadmap-grid' }, roadmap.map(course => el('article', { class: 'panel roadmap-card' },
-          pill('Coming soon'), el('h3', {}, course.title), el('p', { class: 'muted' }, course.description)))))
+      roadmapPanel('course-roadmap', 'Course Roadmap', 'Follow the arrows to see which skills build on each other. Select an available course to explore its modules.',
+        courseNodes, id => document.getElementById(`course-${id}`)?.focus()),
+      ...active.map(course => {
+        const modules = addTiers(course.modules.map(module => {
+          const best = getBestPercent(progress.getModuleProgress(course.id, module.id)?.best);
+          const questions = getModuleQuestions(module);
+          const code = questions.filter(question => getQuestionKind(question) === 'code').length;
+          return { ...module, best, status: graphStatus(module.status === 'active', best),
+            subtitle: questions.length ? `${questions.length} Qs · ${code} Code` : module.description };
+        }));
+        return el('section', { class: 'stack', 'aria-labelledby': `course-${course.id}` },
+          el('h2', { id: `course-${course.id}`, tabindex: '-1' }, course.title),
+          el('p', { class: 'muted' }, course.description),
+          roadmapPanel(`module-roadmap-${course.id}`, course.id === 'fastapi' ? 'FastAPI Module Roadmap' : 'Module Roadmap',
+            'Start an available module or preview the topics that come next.', modules,
+            id => showModule(course, course.modules.find(module => module.id === id))),
+          el('article', { class: 'panel' }, el('h3', {}, 'Module list'),
+            el('ol', { class: 'module-list' }, course.modules.map(module => {
+              const best = progress.getModuleProgress(course.id, module.id)?.best;
+              return el('li', { class: 'module-row' },
+                el('div', {}, el('h4', {}, module.title), el('p', { class: 'muted' }, module.description)),
+                module.status === 'active'
+                  ? el('div', { class: 'module-actions' }, pill(bestScoreLabel(best), 'accent'),
+                    button(/^(Module \d+)/.test(module.title) ? `Open ${module.title.split(':')[0]}` : 'Open module', () => showModule(course, module)))
+                  : pill('Coming soon'));
+            }))));
+      })
     ];
   }
 
@@ -111,7 +175,16 @@
       start.disabled = !select.value;
     });
     const moduleNumber = state.module.title.match(/^Module \d+/)?.[0] || 'module';
+    const sectionGraph = state.module.sectionGraph?.map(node => {
+      const section = sections.find(section => section.id === node.id);
+      const code = all.filter(question => question.sectionId === node.id && getQuestionKind(question) === 'code').length;
+      const score = best?.[`section:${node.id}`]?.percentage ?? null;
+      return { ...node, title: section.title.replace(/^Section \d+: /, ''), subtitle: `${section.total} Qs · ${code} Code`,
+        best: score, status: graphStatus(true, score) };
+    });
     return [breadcrumb(), hero(state.course.title, state.module.title, state.module.description), referenceBar(),
+      ...(sectionGraph ? [roadmapPanel('section-roadmap', 'Section Skill Tree',
+        'Select any section to start practicing. The arrows are a suggested learning order, not a requirement.', sectionGraph, startQuiz)] : []),
       el('section', { class: 'panel start-panel', 'aria-labelledby': 'start-title' },
         el('h2', { id: 'start-title' }, 'Choose what to practice'),
         el('p', { class: 'muted' }, 'Work through the whole module or review one topic. You\u2019ll see your score and explanations only after you submit.'),
@@ -194,7 +267,7 @@
       dot.classList.toggle('answered', answered);
       dot.setAttribute('aria-label', `Question ${index + 1}: ${answered ? 'answered' : 'unanswered'}`);
     });
-    quiz.refreshEditor?.();
+    refreshEditor?.();
   }
 
   function codeStatus(answer, running = false) {
@@ -209,7 +282,8 @@
     if (quiz.running.has(id)) return quiz.running.get(id);
     const code = quiz.answers.get(id)?.code ?? question.starterCode;
     if (!python) {
-      quiz.answers.set(id, { code, passed: false, output: RUNNER_MISSING, ran: true, stale: false, error: RUNNER_MISSING });
+      quiz.answers.set(id, { code, passed: false, output: RUNNER_MISSING, ran: true, stale: false, error: RUNNER_MISSING,
+        testResult: { passed: false, summary: 'Python runner unavailable.', error: RUNNER_MISSING } });
       refreshQuizProgress(quiz);
       return Promise.resolve();
     }
@@ -217,7 +291,7 @@
       const current = quiz.answers.get(id)?.code ?? question.starterCode;
       const output = [result.summary, result.stdout && `stdout:\n${result.stdout.trimEnd()}`,
         result.stderr && `stderr:\n${result.stderr.trimEnd()}`, result.error].filter(Boolean).join('\n\n');
-      quiz.answers.set(id, { code: current, passed: result.passed, output, ran: true, stale: current !== code, error: result.error });
+      quiz.answers.set(id, { code: current, passed: result.passed, output, ran: true, stale: current !== code, error: result.error, testResult: result });
     }).finally(() => {
       quiz.running.delete(id);
       refreshQuizProgress(quiz);
@@ -227,109 +301,57 @@
     return run;
   }
 
-  function indentEditor(editor, outdent) {
-    const { value, selectionStart: start, selectionEnd: end } = editor;
-    if (!outdent && start === end) {
-      editor.setRangeText('    ', start, end, 'end');
-      return;
-    }
-    const first = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
-    const lastBreak = value.indexOf('\n', start === end ? end : end - 1);
-    const last = lastBreak === -1 ? value.length : lastBreak;
-    const lines = value.slice(first, last).split('\n');
-    const changed = lines.map(line => outdent ? line.replace(/^(?: {1,4}|\t)/, '') : `    ${line}`);
-    editor.setRangeText(changed.join('\n'), first, last, start === end ? 'end' : 'select');
-    if (start === end) {
-      const caret = Math.max(first, start + changed[0].length - lines[0].length);
-      editor.setSelectionRange(caret, caret);
-    }
+  function renderCodeEditor(quiz, question) {
+    const host = el('div', { class: 'editor-pane' });
+    const id = question.id;
+    mountEditor = () => {
+      const editor = window.CodeEditor.mount(host, {
+        value: quiz.answers.get(id)?.code ?? question.starterCode,
+        filename: question.filename,
+        readOnly: quiz.submitting,
+        onChange(code) {
+          const previous = quiz.answers.get(id);
+          if (code !== (previous?.code ?? question.starterCode)) {
+            quiz.answers.set(id, { passed: false, output: '', ran: false, error: '', ...previous,
+              code, stale: Boolean(previous?.ran) });
+          }
+          refreshQuizProgress(quiz);
+        },
+        onRun: () => runQuestion(quiz, question),
+        onReset() {
+          quiz.answers.delete(id);
+          editor.setValue(question.starterCode);
+          refreshQuizProgress(quiz);
+          editor.focus();
+        }
+      });
+      activeEditor = editor;
+      refreshEditor = () => {
+        const answer = quiz.answers.get(id);
+        const running = quiz.running.has(id);
+        editor.setStatus(...codeStatus(answer, running));
+        editor.setRunning(running);
+        editor.setOutput(answer?.testResult, { running, stale: answer?.stale });
+      };
+      refreshEditor();
+    };
+    return host;
   }
 
-  function renderCodeEditor(quiz, question) {
-    const id = question.id;
-    const gutter = el('div', { class: 'editor-gutter', 'aria-hidden': 'true' });
-    const numbers = el('div', {});
-    gutter.append(numbers);
-    const editor = el('textarea', { id: 'python-editor', class: 'python-input', wrap: 'off', spellcheck: 'false',
-      autocapitalize: 'off', autocorrect: 'off', autocomplete: 'off', 'aria-describedby': 'editor-hint' });
-    editor.value = quiz.answers.get(id)?.code ?? question.starterCode;
-    editor.readOnly = quiz.submitting;
-    const status = el('span', { role: 'status' });
-    const output = el('pre', { class: 'test-console', tabindex: '0', 'aria-label': 'Python test output' });
-    const run = button('Run Tests', () => runQuestion(quiz, question));
-    const reset = button('Reset Code', () => {
-      quiz.answers.delete(id);
-      editor.value = question.starterCode;
-      editor.scrollTop = editor.scrollLeft = 0;
-      syncLines();
-      refreshQuizProgress(quiz);
-      editor.focus();
-    }, 'secondary');
-    const refresh = () => {
-      const answer = quiz.answers.get(id);
-      const running = quiz.running.has(id);
-      const [label, kind] = codeStatus(answer, running);
-      if (status.textContent !== label) status.textContent = label;
-      status.className = `pill ${kind}`;
-      const text = running ? 'Running Python tests…' : answer?.stale ? `Output from the previous run:\n\n${answer.output}` :
-        answer?.output || 'Test output will appear here.';
-      if (output.textContent !== text) output.textContent = text;
-      run.disabled = reset.disabled = running || quiz.submitting;
-    };
-    const syncScroll = () => { gutter.scrollTop = editor.scrollTop; };
-    let lineCount = 0;
-    function syncLines() {
-      const count = editor.value.split('\n').length;
-      if (lineCount !== count) numbers.textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n');
-      lineCount = count;
-      syncScroll();
-    }
-    function recordEdit() {
-      const previous = quiz.answers.get(id);
-      if (previous?.code !== editor.value) {
-        quiz.answers.set(id, { passed: false, output: '', ran: false, error: '', ...previous,
-          code: editor.value, stale: Boolean(previous?.ran) });
-      }
-      syncLines();
-      refreshQuizProgress(quiz);
-    }
-    editor.addEventListener('input', recordEdit);
-    editor.addEventListener('scroll', syncScroll);
-    let letTabLeave = false;
-    editor.addEventListener('blur', () => { letTabLeave = false; });
-    editor.addEventListener('keydown', event => {
-      if (event.isComposing || editor.readOnly) return;
-      if (event.key === 'Escape') {
-        letTabLeave = true;
-        return;
-      }
-      if (event.key === 'Tab' && letTabLeave) return;
-      letTabLeave = false;
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        if (!run.disabled) runQuestion(quiz, question);
-        return;
-      }
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.key === 'Tab') {
-        event.preventDefault();
-        indentEditor(editor, event.shiftKey);
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        const { selectionStart: start, selectionEnd: end, value } = editor;
-        const line = value.slice(0, start).split('\n').at(-1);
-        const indent = line.match(/^[ \t]*/)[0] + (line.trimEnd().endsWith(':') ? '    ' : '');
-        editor.setRangeText(`\n${indent}`, start, end, 'end');
-      } else return;
-      recordEdit();
-    });
-    quiz.refreshEditor = refresh;
-    syncLines();
-    refresh();
-    return el('div', { class: 'python-editor' }, el('label', { for: editor.id }, 'Your Python code'),
-      el('div', { class: 'editor-frame' }, gutter, editor),
-      el('p', { id: 'editor-hint', class: 'keyboard-hint muted' }, 'Tab / Shift+Tab to indent / outdent, Ctrl/⌘ + Enter to run tests. Press Esc then Tab to leave the editor.'),
-      el('div', { class: 'editor-toolbar' }, run, reset, status), output);
+  function renderCodeProblem(question) {
+    const examples = question.examples ?? [];
+    return el('div', { class: 'problem-pane' },
+      el('div', { class: 'question-meta' }, pill(question.sectionTitle, 'accent'),
+        question.difficulty ? pill(question.difficulty, `difficulty-${question.difficulty.toLowerCase()}`) : null, pill('Code')),
+      el('h2', { id: 'question-title', tabindex: '-1', 'aria-describedby': 'question-position' }, question.prompt), codeBlock(question.code),
+      examples.length ? el('div', { class: 'problem-examples' }, examples.map((example, i) =>
+        el('section', { class: 'example-card', 'aria-labelledby': `example-${i}` }, el('h3', { id: `example-${i}` }, `Example ${i + 1}`),
+          el('dl', {}, el('dt', {}, 'Input:'), el('dd', {}, el('code', {}, example.input)),
+            el('dt', {}, 'Output:'), el('dd', {}, el('code', {}, example.output)),
+            example.explanation ? el('dt', {}, 'Explanation:') : null, example.explanation ? el('dd', {}, example.explanation) : null)))) : null,
+      question.constraints?.length ? el('section', { class: 'problem-constraints' }, el('h3', {}, 'Constraints'),
+        el('ul', { class: 'constraints-list' }, question.constraints.map(constraint => el('li', {}, constraint)))) : null,
+      el('aside', { class: 'problem-reference', 'aria-label': 'Reference' }, el('strong', {}, 'Docs: '), referenceLink(question.reference)));
   }
 
   function renderQuiz() {
@@ -340,7 +362,6 @@
     const isCode = getQuestionKind(question) === 'code';
     const count = answeredCount(quiz);
     const last = index === questions.length - 1;
-    quiz.refreshEditor = null;
     const dots = questions.map((item, position) => {
       const answered = isAnswered(quiz, item);
       return button(String(position + 1), () => moveTo(position), `dot ${answered ? 'answered' : ''}`, {
@@ -349,20 +370,21 @@
       });
     });
     return [breadcrumb(true), el('div', { class: 'quiz-heading' }, el('p', { class: 'eyebrow' }, retry ? 'Retry missed questions' : sectionId ? 'Section practice' : 'Full module quiz'),
-      el('h1', { id: 'view-title', tabindex: '-1' }, state.module.title)), referenceBar(question),
+      el('h1', { id: 'view-title', tabindex: '-1' }, state.module.title)), ...(isCode ? [] : [referenceBar(question)]),
       el('section', { class: 'panel quiz-progress', 'aria-label': 'Quiz progress' },
         el('div', { class: 'spread' }, el('strong', { id: 'question-position' }, `Question ${index + 1} of ${questions.length}`),
           el('span', { id: 'answered-count', class: 'muted' }, `${count} answered`)),
         meter(index + 1, questions.length, 'Current question position'),
         el('nav', { class: 'dots', 'aria-label': 'Jump to question' }, dots),
         el('p', { class: 'dot-key muted' }, el('span', { class: 'answered-key' }, 'Answered'), el('span', {}, 'Unanswered'))),
-      el('section', { class: 'panel question-card', 'aria-labelledby': 'question-title' },
-        el('div', { class: 'question-meta' }, pill(question.sectionTitle, 'accent'), isCode ? pill('Code Editor') : null),
-        el('h2', { id: 'question-title', tabindex: '-1', 'aria-describedby': 'question-position' }, question.prompt), codeBlock(question.code),
-        isCode ? renderCodeEditor(quiz, question) : el('div', { class: 'options', role: 'group', 'aria-label': 'Choose an answer' }, question.options.map((option, i) =>
-          button(el('span', { class: 'option-body' }, el('span', { class: 'letter' }, letters[i]), el('span', {}, option)),
-            () => chooseAnswer(i), 'option', { 'aria-pressed': i === selected, 'data-answer': i, disabled: submitting ? '' : null }))),
-        isCode ? null : el('p', { class: 'keyboard-hint muted' }, 'Keyboard: press 1 to 4 or A to D to choose an option.'),
+      el('section', { class: isCode ? 'code-workspace' : 'panel question-card', 'aria-labelledby': 'question-title' },
+        isCode ? el('div', { class: 'leetcode-split' }, renderCodeProblem(question), renderCodeEditor(quiz, question)) :
+          [el('div', { class: 'question-meta' }, pill(question.sectionTitle, 'accent')),
+            el('h2', { id: 'question-title', tabindex: '-1', 'aria-describedby': 'question-position' }, question.prompt), codeBlock(question.code),
+            el('div', { class: 'options', role: 'group', 'aria-label': 'Choose an answer' }, question.options.map((option, i) =>
+              button(el('span', { class: 'option-body' }, el('span', { class: 'letter' }, letters[i]), el('span', {}, option)),
+                () => chooseAnswer(i), 'option', { 'aria-pressed': i === selected, 'data-answer': i, disabled: submitting ? '' : null }))),
+            el('p', { class: 'keyboard-hint muted' }, 'Keyboard: press 1 to 4 or A to D to choose an option.')],
         submitting ? el('p', { id: 'submit-status', role: 'status', tabindex: '-1', class: 'muted' }, 'Running Python tests…') : null,
         el('div', { class: 'quiz-actions' },
           button('Previous', () => moveTo(index - 1), 'secondary', { disabled: index === 0 || submitting ? '' : null }),
@@ -415,7 +437,9 @@
     if (state.view !== 'quiz' || state.quiz !== quiz) return;
     state.result = gradeQuiz(quiz.questions, quiz.answers);
     const { sectionId, retry } = quiz;
+    state.resultOwner = progress.getActiveUser();
     state.saved = progress.saveResult(state.course.id, state.module.id, { sectionId, retry }, state.result);
+    state.share = { status: 'idle', message: '', username: state.resultOwner.isGuest ? '' : state.resultOwner.name };
     state.filter = 'all';
     show('results');
   }
@@ -454,6 +478,259 @@
         el('p', { class: 'panel empty-state' }, state.filter === 'missed' ? 'No missed questions. Nice work!' : 'No correct answers in this attempt yet.'));
   }
 
+  function renderHeader() {
+    const user = progress.getActiveUser();
+    const attempted = leaderboardModules.filter(({ course, module }) =>
+      progress.getModuleProgress(course.id, module.id)?.latest).length;
+    headerProgress.textContent = attempted ? `${attempted} ${attempted === 1 ? 'module' : 'modules'} practiced` : 'No quizzes submitted yet';
+    headerActions.replaceChildren(
+      button(user.isGuest ? 'Guest (private)' : `User: ${user.name}`, openProfileDialog, 'header-button',
+        { id: 'profile-button', 'aria-haspopup': 'dialog' }),
+      button('Leaderboard', () => openLeaderboard(), 'header-button',
+        { 'aria-current': state.view === 'leaderboard' ? 'page' : null }));
+  }
+
+  function openProfileDialog() {
+    const user = progress.getActiveUser();
+    const username = el('input', {
+      type: 'text', id: 'profile-name', autocomplete: 'off', spellcheck: 'false', autofocus: '',
+      'aria-describedby': 'profile-name-hint profile-message',
+    });
+    const message = el('p', { id: 'profile-message', class: 'field-message', role: 'status' });
+    let resetView = false;
+
+    function resetToCatalog() {
+      // Invalidate immediately, including grading waiting for a Python run.
+      state.quiz = state.result = state.resultOwner = state.share = null;
+      resetView = true;
+      show('catalog');
+    }
+
+    function switchUser(rawName) {
+      const switched = progress.setActiveUser(rawName);
+      if (!switched.ok) {
+        message.textContent = switched.error;
+        username.setAttribute('aria-invalid', 'true');
+        username.focus();
+        return;
+      }
+      dialog.close();
+      if (switched.user.key !== user.key) resetToCatalog();
+    }
+
+    const users = progress.listUsers().sort((a, b) => a.name.localeCompare(b.name));
+    const form = el('form', { class: 'profile-form' },
+      el('label', { for: 'profile-name' }, 'Local username'), username,
+      el('small', { id: 'profile-name-hint', class: 'muted' }, 'Use 2–24 characters. Leave blank to switch to Guest.'),
+      el('button', { type: 'submit', class: 'button' }, 'Use this username'));
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      switchUser(username.value);
+    });
+    username.addEventListener('input', () => {
+      username.removeAttribute('aria-invalid');
+      message.textContent = '';
+    });
+    const display = user.isGuest ? 'Guest' : user.name;
+    const dialog = el('dialog', { class: 'profile-dialog', 'aria-labelledby': 'profile-title', 'aria-describedby': 'profile-privacy' },
+      el('h2', { id: 'profile-title' }, 'Local quiz profiles'),
+      el('p', { id: 'profile-privacy', class: 'muted' }, 'Scores stay separate by username in this browser unless you post them. These profiles are not password-protected: anyone using this browser profile can switch between them.'),
+      el('p', {}, 'Active profile: ', el('strong', {}, display)),
+      form, message,
+      users.length ? el('div', { class: 'profile-switcher' }, el('h3', {}, 'Profiles in this browser'),
+        el('ul', { class: 'profile-list' }, users.map(profile => el('li', {},
+          profile.key === user.key ? el('span', {}, `${profile.name} (active)`) :
+            button(profile.name, () => switchUser(profile.name), 'secondary'))))) : null,
+      el('div', { class: 'dialog-actions' },
+        !user.isGuest ? button('Switch to Guest', () => switchUser(null), 'secondary') : null,
+        button('Clear Local Progress', event => {
+          if (!window.confirm(`Clear local quiz progress for ${display}? Public leaderboard posts will not be removed.`)) return;
+          if (progress.clearActiveUserProgress()) {
+            dialog.close();
+            resetToCatalog();
+          } else {
+            resetToCatalog();
+            message.textContent = 'Progress cleared for this session only. This browser did not save the change.';
+            event.currentTarget.disabled = true;
+          }
+        }, 'secondary'),
+        button('Close', () => dialog.close(), 'text')));
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      if (resetView) {
+        app.querySelector('#view-title')?.focus();
+      } else {
+        document.getElementById('profile-button')?.focus();
+      }
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  const scopeFor = sectionId => sectionId == null ? 'full' : `section:${sectionId}`;
+  const setupHint = () => el('p', { class: 'leaderboard-note' },
+    'The shared leaderboard is not set up. Set the Supabase URL and public anon key in ',
+    el('code', {}, 'web/quiz/leaderboard-config.js'), ' to enable it.');
+
+  function renderSharePanel() {
+    const share = state.share;
+    const configured = leaderboard.isConfigured();
+    const retry = state.quiz.retry;
+    const resultScope = scopeFor(state.quiz.sectionId);
+    const view = button('View Leaderboard', () => openLeaderboard(state.course.id, state.module.id, resultScope), 'secondary');
+    const username = el('input', {
+      type: 'text', id: 'share-name', value: share.username, autocomplete: 'off', spellcheck: 'false',
+      'aria-describedby': 'share-message', disabled: share.status === 'posting' || share.status === 'posted' ? '' : null,
+    });
+    const message = el('p', { id: 'share-message', class: 'field-message', role: 'status' }, share.message);
+    const post = button(share.status === 'posted' ? 'Posted' : 'Post to Leaderboard', async () => {
+      if (share.status === 'posting' || share.status === 'posted' || retry) return;
+      const validated = window.QuizStorage.validateUsername(username.value);
+      if (!validated.ok || !validated.username) {
+        message.textContent = share.message = validated.error || 'Enter a username to publish your score.';
+        username.setAttribute('aria-invalid', 'true');
+        username.focus();
+        return;
+      }
+      const { correct, total, percentage } = state.result;
+      const { username: name } = validated;
+      const entry = { username: name, courseId: state.course.id, moduleId: state.module.id,
+        scope: resultScope, correct, total, percentage };
+      if (progress.getActiveUser().isGuest) {
+        // Choose a local profile for future quizzes, without copying Guest's result.
+        progress.setActiveUser(name);
+        renderHeader();
+      }
+      share.username = username.value = name;
+      share.status = 'posting';
+      message.textContent = share.message = 'Posting your score publicly…';
+      username.disabled = true;
+      post.setAttribute('aria-disabled', 'true');
+      const posted = await leaderboard.submitScore(entry);
+      share.status = posted.ok ? 'posted' : 'error';
+      share.message = posted.ok ? `Score posted publicly as ${name}.` : posted.error;
+      // A rerender may have replaced these controls while the request was pending.
+      if (state.share !== share || state.view !== 'results') return;
+      const visiblePost = app.querySelector('#share-post');
+      const visibleName = app.querySelector('#share-name');
+      const visibleMessage = app.querySelector('#share-message');
+      if (visibleMessage) visibleMessage.textContent = share.message;
+      if (visibleName) visibleName.disabled = posted.ok;
+      if (visiblePost) {
+        visiblePost.textContent = posted.ok ? 'Posted' : 'Post to Leaderboard';
+        visiblePost.setAttribute('aria-disabled', String(posted.ok));
+      }
+    }, '', { id: 'share-post', 'aria-disabled': ['posting', 'posted'].includes(share.status) ? 'true' : null });
+    username.addEventListener('input', () => {
+      share.username = username.value;
+      share.message = message.textContent = '';
+      username.removeAttribute('aria-invalid');
+    });
+    return el('section', { class: 'panel share-panel', 'aria-labelledby': 'share-title' },
+      el('h2', { id: 'share-title' }, 'Share to Leaderboard (optional)'),
+      el('p', {}, 'Your score is private by default. Post it to the shared leaderboard only if you want others to see it. Posting shares your username and score, not your individual answers.'),
+      retry ? el('p', { class: 'leaderboard-note' }, 'Only full-module and section quizzes can be posted. Missed-question retries stay private.') : null,
+      !configured ? setupHint() : null,
+      !retry && configured ? el('div', { class: 'share-fields' },
+        el('label', { for: 'share-name' }, 'Public username'), username,
+        progress.getActiveUser().isGuest ? el('small', { class: 'muted' }, 'This will also select that local profile for future quizzes. This result stays saved under Guest.') : null,
+        message) : null,
+      el('div', { class: 'result-actions' }, !retry && configured ? post : null, view));
+  }
+
+  function openLeaderboard(courseId, moduleId, scope) {
+    const previous = state.leaderboard;
+    const selection = leaderboardModules.find(item => item.course.id === (courseId ?? previous.courseId) &&
+      item.module.id === (moduleId ?? previous.moduleId)) ?? leaderboardModules[0];
+    if (selection) {
+      state.leaderboard = { courseId: selection.course.id, moduleId: selection.module.id,
+        scope: scope ?? previous.scope, status: 'idle', entries: [], error: '' };
+    }
+    show('leaderboard');
+    void refreshLeaderboard();
+  }
+
+  async function refreshLeaderboard() {
+    const old = state.leaderboard;
+    if (!leaderboard.isConfigured() || !old.moduleId) return;
+    const request = { ...old, status: 'loading', entries: [], error: '' };
+    state.leaderboard = request;
+    updateLeaderboardResults();
+    const response = await leaderboard.fetchLeaderboard(request);
+    if (state.leaderboard !== request) return;
+    request.status = response.ok ? 'ready' : 'error';
+    request.entries = response.entries;
+    request.error = response.error ?? '';
+    updateLeaderboardResults();
+  }
+
+  function updateLeaderboardResults() {
+    app.querySelector('#leaderboard-results')?.replaceChildren(...leaderboardResults());
+  }
+
+  function leaderboardResults() {
+    const board = state.leaderboard;
+    const status = board.status === 'loading' ? 'Loading scores…' : board.status === 'error' ? board.error :
+      board.status === 'ready' && !board.entries.length ? 'No public scores yet for this quiz.' : '';
+    if (!board.entries.length) return [el('p', { class: 'muted', role: 'status' }, status)];
+    const user = progress.getActiveUser();
+    const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+    const columns = ['Rank', 'Username', 'Score', 'Accuracy', 'Posted'];
+    return [el('p', { class: 'sr-only', role: 'status' }, `${board.entries.length} ranked scores.`),
+      el('div', { class: 'table-scroll', tabindex: '0', role: 'region', 'aria-label': 'Leaderboard scores' },
+        el('table', { class: 'leaderboard-table' },
+          el('caption', { class: 'sr-only' }, 'Best public scores for the selected quiz'),
+          el('thead', {}, el('tr', {}, columns.map(column => el('th', { scope: 'col' }, column)))),
+          el('tbody', {}, board.entries.map((entry, index) => {
+            const isCurrent = !user.isGuest && entry.username.toLowerCase() === user.key;
+            return el('tr', { class: isCurrent ? 'is-current-user' : null },
+              el('td', {}, String(index + 1)),
+              el('th', { scope: 'row' }, entry.username, isCurrent ? el('small', {}, ' (you)') : null),
+              el('td', {}, `${entry.correct} / ${entry.total}`),
+              el('td', {}, `${entry.percentage}%`),
+              el('td', {}, el('time', { datetime: entry.created_at }, dateFormat.format(new Date(entry.created_at)))));
+          }))))];
+  }
+
+  function renderLeaderboard() {
+    const board = state.leaderboard;
+    const configured = leaderboard.isConfigured();
+    const moduleSelect = el('select', { id: 'leaderboard-module' }, leaderboardModules.map(({ course, module }, index) =>
+      el('option', { value: String(index) }, `${course.title} — ${module.title}`)));
+    const scopeSelect = el('select', { id: 'leaderboard-scope' });
+    function setScopes(module, requested) {
+      scopeSelect.replaceChildren(el('option', { value: 'full' }, 'Full module quiz'),
+        ...summarizeSections(getModuleQuestions(module)).map(section => el('option', { value: scopeFor(section.id) }, section.title)));
+      scopeSelect.value = requested;
+      if (!scopeSelect.value) scopeSelect.value = 'full';
+      state.leaderboard.scope = scopeSelect.value;
+    }
+    const index = leaderboardModules.findIndex(({ course, module }) => course.id === board.courseId && module.id === board.moduleId);
+    if (index >= 0) {
+      moduleSelect.value = String(index);
+      setScopes(leaderboardModules[index].module, board.scope);
+    }
+    moduleSelect.addEventListener('change', () => {
+      const { course, module } = leaderboardModules[Number(moduleSelect.value)];
+      Object.assign(state.leaderboard, { courseId: course.id, moduleId: module.id });
+      setScopes(module, 'full');
+      void refreshLeaderboard();
+    });
+    scopeSelect.addEventListener('change', () => {
+      state.leaderboard.scope = scopeSelect.value;
+      void refreshLeaderboard();
+    });
+    return [breadcrumb(), hero('Public scores', 'Leaderboard', 'See the best scores learners chose to share for each quiz.'),
+      el('section', { class: 'panel leaderboard-panel', 'aria-label': 'Leaderboard filters and results' },
+        leaderboardModules.length ? el('div', { class: 'leaderboard-filters' },
+          el('div', {}, el('label', { for: 'leaderboard-module' }, 'Module'), moduleSelect),
+          el('div', {}, el('label', { for: 'leaderboard-scope' }, 'Quiz'), scopeSelect),
+          button('Refresh', () => void refreshLeaderboard(), 'secondary', { disabled: configured ? null : '' })) :
+          el('p', { class: 'muted' }, 'No quizzes are available yet.'),
+        !configured ? setupHint() : null,
+        el('div', { id: 'leaderboard-results' }, ...leaderboardResults()))];
+  }
+
   function renderResults() {
     const result = state.result;
     const missed = getMissedQuestions(result);
@@ -465,9 +742,12 @@
     return [breadcrumb(true), hero('Quiz complete', 'Your results', state.module.title),
       el('section', { class: 'panel score-panel', 'aria-label': 'Quiz score' },
         el('div', { class: 'spread' }, el('p', { class: 'eyebrow' }, state.quiz.retry ? 'Missed-question retry' : sectionId ? 'Section score' : 'Full module score'),
-          pill(state.saved ? 'Saved to this browser' : 'Storage unavailable')),
+          el('div', { class: 'result-actions' },
+            pill(state.resultOwner.isGuest ? 'Private (this browser only)' : `Private to ${state.resultOwner.name} (this browser only)`),
+            state.saved ? null : pill('Storage unavailable'))),
         el('div', { class: 'score-numbers' }, el('strong', {}, `${result.correct} / ${result.total}`), pill(`${result.percentage}%`, 'accent')),
         el('p', {}, tier), el('p', { class: 'muted' }, `${result.answered} of ${result.total} answered.`)),
+      renderSharePanel(),
       el('section', { class: 'panel section-scores', 'aria-labelledby': 'section-scores-title' },
         el('h2', { id: 'section-scores-title' }, 'Section breakdown'),
         Object.values(result.bySection).map(section => el('div', { class: 'section-score' },
@@ -481,13 +761,17 @@
       renderReview(result)];
   }
 
-  const views = { catalog: renderCatalog, module: renderModule, quiz: renderQuiz, results: renderResults };
+  const views = { catalog: renderCatalog, module: renderModule, quiz: renderQuiz, results: renderResults, leaderboard: renderLeaderboard };
 
   function render(focusTarget, preventScroll = false) {
-    const attempted = catalog.courses.reduce((count, course) => count + course.modules.filter(mod =>
-      mod.status === 'active' && progress.getModuleProgress(course.id, mod.id)?.latest).length, 0);
-    headerProgress.textContent = attempted ? `${attempted} ${attempted === 1 ? 'module' : 'modules'} practiced` : 'No quizzes submitted yet';
+    activeEditor?.destroy();
+    activeEditor = mountEditor = refreshEditor = null;
+    activeGraphs.splice(0).forEach(graph => graph.destroy());
+    renderHeader();
+    app.classList.toggle('is-code-workspace', state.view === 'quiz' && getQuestionKind(currentQuestion()) === 'code');
     app.replaceChildren(...views[state.view]());
+    mountEditor?.();
+    mountEditor = null;
     if (focusTarget) app.querySelector(focusTarget)?.focus({ preventScroll });
   }
 
@@ -513,7 +797,7 @@
   document.addEventListener('keydown', event => {
     if (state.view !== 'quiz' || state.quiz.submitting || getQuestionKind(currentQuestion()) === 'code' ||
         event.ctrlKey || event.metaKey || event.altKey || event.repeat ||
-        event.isComposing || app.querySelector('dialog[open]') ||
+        event.isComposing || document.querySelector('dialog[open]') ||
         event.target.closest?.('input, textarea, select, [contenteditable]')) return;
     const key = event.key.toUpperCase();
     if (!/^[A-D1-4]$/.test(key)) return;

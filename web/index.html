@@ -5,12 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="A practical learning roadmap and interactive quizzes for Python, FastAPI, and AI engineering.">
   <title>Daily AI Engineering</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.18/lib/codemirror.min.css">
   <link rel="stylesheet" href="./styles/main.css">
   <script src="./catalog/fastapi-module-1.js" defer></script>
   <script src="./catalog/catalog.js" defer></script>
   <script src="./quiz/engine.js" defer></script>
   <script src="./quiz/storage.js" defer></script>
   <script src="./quiz/python-runner.js" defer></script>
+  <script src="./quiz/leaderboard-config.js" defer></script>
+  <script src="./quiz/leaderboard.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.18/lib/codemirror.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.18/mode/python/python.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.18/addon/edit/closebrackets.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.18/addon/edit/matchbrackets.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.18/addon/selection/active-line.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.18/addon/comment/comment.min.js" defer></script>
+  <script src="./ui/editor.js" defer></script>
+  <script src="./ui/roadmap-graph.js" defer></script>
   <script src="./ui/app.js" defer></script>
 </head>
 <body>
@@ -21,13 +32,16 @@
         <span class="brand-mark" aria-hidden="true">&gt;_</span>
         <span>Daily AI Engineering</span>
       </a>
-      <p class="header-progress" id="header-progress"></p>
+      <div class="header-controls">
+        <p class="header-progress" id="header-progress"></p>
+        <nav class="header-actions" id="header-actions" aria-label="Profile and leaderboard"></nav>
+      </div>
     </div>
   </header>
   <main class="wrap main" id="app" tabindex="-1"></main>
   <noscript><p class="wrap">Enable JavaScript to open the course catalog and take quizzes.</p></noscript>
   <footer class="site-footer">
-    <div class="wrap footer-inner"><span>Daily AI Engineering</span><span>No account required. Progress stays in this browser when storage is available.</span></div>
+    <div class="wrap footer-inner"><span>Daily AI Engineering</span><span>No account required. Progress stays in this browser unless you choose to post a score publicly.</span></div>
   </footer>
 </body>
 </html>

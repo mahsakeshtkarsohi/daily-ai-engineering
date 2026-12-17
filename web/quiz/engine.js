@@ -64,7 +64,54 @@
       if (!text(item?.id) || ids.has(item.id)) errors.push(`${label}: missing or duplicate ID.`);
       else ids.add(item.id);
     }
+    function checkPrerequisites(items, label, tiered = false) {
+      const byId = new Map(items.filter(item => text(item?.id)).map(item => [item.id, item]));
+      const edges = new Map();
+      for (const item of byId.values()) {
+        const list = item.prerequisites;
+        if (list === undefined && !tiered) continue;
+        if (!Array.isArray(list) || ![...list].every(text) || new Set(list).size !== list.length) {
+          errors.push(`${label}/${item.id}: prerequisites must be an array of distinct IDs.`);
+          continue;
+        }
+        edges.set(item.id, list);
+        for (const id of list) {
+          if (!byId.has(id) || id === item.id) errors.push(`${label}/${item.id}: invalid prerequisite ${id}.`);
+          else if (tiered && byId.get(id).tier >= item.tier) {
+            errors.push(`${label}/${item.id}: prerequisite ${id} must be in an earlier tier.`);
+          }
+        }
+      }
+      const visiting = new Set();
+      const visited = new Set();
+      function hasCycle(id) {
+        if (visiting.has(id)) return true;
+        if (visited.has(id)) return false;
+        visiting.add(id);
+        if ((edges.get(id) || []).some(hasCycle)) return true;
+        visiting.delete(id);
+        visited.add(id);
+        return false;
+      }
+      if ([...byId.keys()].some(hasCycle)) errors.push(`${label}: prerequisites must not contain cycles.`);
+    }
+    function checkSectionGraph(graph, sectionTitles, label) {
+      if (graph === undefined) return;
+      if (!Array.isArray(graph) || !graph.length) {
+        errors.push(`${label}: sectionGraph must be a non-empty array.`);
+        return;
+      }
+      const ids = new Set();
+      for (const node of graph) {
+        checkId(node, ids, `${label} section graph`);
+        if (!sectionTitles.has(node?.id) || !Number.isInteger(node?.tier) || node.tier < 0) {
+          errors.push(`${label}: section graph nodes need a known section ID and a non-negative integer tier.`);
+        }
+      }
+      checkPrerequisites(graph, `${label} section graph`, true);
+    }
     if (!Array.isArray(catalog?.courses) || !catalog.courses.length) return ['Catalog needs at least one course.'];
+    checkPrerequisites(catalog.courses, 'Courses');
     const courseIds = new Set();
     for (const course of catalog.courses) {
       checkId(course, courseIds, 'Course');
@@ -73,12 +120,17 @@
         errors.push('Course needs a module list; active courses need at least one module.');
         continue;
       }
+      checkPrerequisites(course.modules, `${course.id || 'Course'} modules`);
       const moduleIds = new Set();
       for (const mod of course.modules) {
         const label = mod?.id || 'Module';
         checkId(mod, moduleIds, label);
         if (!text(mod?.title) || !statuses.has(mod.status)) errors.push(`${label}: invalid title or status.`);
-        if (mod?.status !== 'active') continue;
+        if (mod?.status !== 'active') {
+          const sections = new Set(Array.isArray(mod?.questions) ? mod.questions.map(question => question?.sectionId) : []);
+          checkSectionGraph(mod?.sectionGraph, sections, label);
+          continue;
+        }
         if (!Array.isArray(mod.references) || !mod.references.length || !mod.references.every(reference)) {
           errors.push(`${label}: missing or invalid module references.`);
         }
@@ -102,6 +154,16 @@
           if (question.kind !== undefined && question.kind !== 'choice' && question.kind !== 'code') {
             errors.push(`${name}: invalid question kind.`);
           }
+          const { difficulty, filename, examples, constraints } = question;
+          if (difficulty !== undefined && difficulty !== 'Easy' && difficulty !== 'Medium') errors.push(`${name}: invalid difficulty.`);
+          if (filename !== undefined && !text(filename)) errors.push(`${name}: invalid filename.`);
+          if (examples !== undefined && (!Array.isArray(examples) || !examples.length || ![...examples].every(example =>
+            text(example?.input) && text(example.output) && (example.explanation === undefined || text(example.explanation))))) {
+            errors.push(`${name}: expected examples with non-empty input and output.`);
+          }
+          if (constraints !== undefined && (!Array.isArray(constraints) || !constraints.length || ![...constraints].every(text))) {
+            errors.push(`${name}: expected non-empty constraint strings.`);
+          }
           if (getQuestionKind(question) === 'code') {
             for (const field of ['starterCode', 'testCode', 'solution']) {
               if (!text(question[field])) errors.push(`${name}: missing or invalid ${field}.`);
@@ -119,6 +181,7 @@
           }
           if (!reference(question.reference)) errors.push(`${name}: invalid reference.`);
         }
+        checkSectionGraph(mod.sectionGraph, sectionTitles, label);
       }
     }
     return errors;

@@ -48,6 +48,14 @@
       },
       {
         id: '1-3', kind: 'code',
+        difficulty: 'Easy', filename: 'decode_payload.py',
+        examples: [
+          { input: "decode_payload(b'hello')", output: "'hello'", explanation: 'Decode the bytes as UTF-8 text.' },
+          { input: "decode_payload('café'.encode('utf-8'))", output: "'café'", explanation: 'UTF-8 preserves non-ASCII characters.' },
+          { input: 'is_adult(17), is_adult(18)', output: '(False, True)', explanation: 'The cutoff includes age 18.' }
+        ],
+        constraints: ['Annotate decode_payload(raw: bytes) -> str and is_adult(age: int) -> bool.',
+          'Decode using UTF-8, including non-ASCII text.', 'Return a bool from is_adult; age 18 qualifies.'],
         prompt: 'Implement decode_payload(raw: bytes) -> str to decode UTF-8 bytes, and is_adult(age: int) -> bool to return whether age is at least 18. Add the scalar annotations to both functions.',
         starterCode: `def decode_payload(raw):
     ...
@@ -81,6 +89,13 @@ def is_adult(age: int) -> bool:
       },
       {
         id: '2-2', kind: 'code',
+        difficulty: 'Medium', filename: 'average_scores.py',
+        examples: [
+          { input: "average_scores({'Ada': [2, 5], 'Grace': [], 'Lin': [8]})", output: "{'Ada': 3.5, 'Grace': 0.0, 'Lin': 8.0}", explanation: 'Use 0.0 for an empty list. Even whole-number means are floats.' },
+          { input: 'average_scores({})', output: '{}', explanation: 'No input names means no output entries.' }
+        ],
+        constraints: ['Use the annotation dict[str, list[int]] -> dict[str, float].',
+          'Return a new dictionary without modifying the input.', 'Return floats, using 0.0 for empty lists.'],
         prompt: 'Implement average_scores(scores: dict[str, list[int]]) -> dict[str, float]. Return a new dictionary with each name mapped to its mean score, or 0.0 if its score list is empty.',
         starterCode: `def average_scores(scores):
     ...`,
@@ -101,6 +116,13 @@ assert get_type_hints(average_scores) == {'scores': dict[str, list[int]], 'retur
       },
       {
         id: '2-3', kind: 'code',
+        difficulty: 'Easy', filename: 'tag_count.py',
+        examples: [
+          { input: "make_tag_count('  machine learning  ', 4)", output: "('machine learning', 4)", explanation: 'Keep spaces inside the label.' },
+          { input: "make_tag_count(' ai ', 0)", output: "('ai', 0)", explanation: 'Keep the count even when it is zero.' }
+        ],
+        constraints: ['Annotate label: str, count: int, and the return type tuple[str, int].',
+          'Strip only surrounding whitespace and preserve count unchanged.'],
         prompt: 'Implement make_tag_count(label: str, count: int) -> tuple[str, int]. Return exactly two items as a tuple: the label with surrounding whitespace removed, then the original count.',
         starterCode: `def make_tag_count(label, count):
     ...`,
@@ -124,6 +146,14 @@ assert get_type_hints(make_tag_count) == {'label': str, 'count': int, 'return': 
       },
       {
         id: '3-2', kind: 'code',
+        difficulty: 'Medium', filename: 'format_price.py',
+        examples: [
+          { input: 'format_price(3)', output: "'3.00 EUR'", explanation: 'Use EUR when currency is missing or None.' },
+          { input: "format_price(12.5, 'usd')", output: "'12.50 USD'", explanation: 'Always print two decimal places and uppercase the currency.' },
+          { input: "parse_id('42')", output: '42', explanation: 'Convert numeric strings to integers.' }
+        ],
+        constraints: ['Annotate currency as str | None with a default of None, amount as float, and return str.',
+          'Annotate parse_id(raw: int | str) -> int.', 'Keep integer IDs unchanged; let int() raise ValueError for invalid strings.'],
         prompt: 'Implement format_price(amount: float, currency: str | None = None) -> str. Return the amount to two decimal places followed by a space and the uppercase currency (EUR for None). Also implement parse_id(raw: int | str) -> int: keep integers unchanged and convert strings with int(), letting invalid strings raise ValueError.',
         starterCode: `def format_price(amount, currency=None):
     ...
@@ -183,6 +213,13 @@ def parse_id(raw: int | str) -> int:
       },
       {
         id: '4-3', kind: 'code',
+        difficulty: 'Easy', filename: 'point_move.py',
+        examples: [
+          { input: 'move(Point(1, 3), 2, -4)', output: 'Point with x=3, y=-1', explanation: 'Add each offset to its matching coordinate.' },
+          { input: 'move(Point(1, 3), 0, 0)', output: 'New Point with x=1, y=3', explanation: 'Zero offset preserves the coordinates, not object identity.' }
+        ],
+        constraints: ['Declare exactly x: int and y: int as annotated Point fields.',
+          'Annotate move(point: Point, dx: int, dy: int) -> Point.', 'Return a new Point without mutating the input, even for zero offsets.'],
         prompt: 'Define a Point class with annotated integer fields x and y and a constructor Point(x, y). Implement move(point: Point, dx: int, dy: int) -> Point to return a new Point offset by dx and dy without changing the original.',
         starterCode: `class Point:
     ...
@@ -218,6 +255,14 @@ def move(point: Point, dx: int, dy: int) -> Point:
     { id: 'section-5', title: 'Section 5: Pydantic BaseModel', questions: [
       {
         id: '5-1', kind: 'code', packages: ['pydantic'],
+        difficulty: 'Medium', filename: 'item_model.py',
+        examples: [
+          { input: "parse_item({'name': 'Mug', 'price': '9.99'})", output: "Item(name='Mug', price=9.99, description=None)", explanation: 'Pydantic converts a numeric string to a float and supplies the default description.' },
+          { input: "parse_item({'name': 'Pen', 'price': 1, 'description': 'Blue'})", output: "Item(name='Pen', price=1.0, description='Blue')" },
+          { input: "parse_item({'name': 'Mug', 'price': 'nine'})", output: 'Raises ValidationError', explanation: 'This price cannot be converted to a float.' }
+        ],
+        constraints: ['Inherit from Pydantic BaseModel and annotate name: str and price: float.',
+          'Declare description: str | None with a default of None.', 'Annotate parse_item(payload: dict) -> Item and let Pydantic validate the payload.'],
         prompt: 'Create an Item(BaseModel) with a name: str, a price: float, and a description: str | None defaulting to None. Write parse_item(payload: dict) -> Item to validate the dictionary using Pydantic. Numeric strings should become floats, and an invalid price should raise ValidationError.',
         starterCode: `from pydantic import BaseModel
 
@@ -284,6 +329,14 @@ def parse_item(payload: dict) -> Item:
       },
       {
         id: '6-2', kind: 'code',
+        difficulty: 'Medium', filename: 'search_term.py',
+        examples: [
+          { input: "normalize_search('  fast api  ')", output: "'fast api'", explanation: 'Trim whitespace around the term.' },
+          { input: "normalize_search('  ')", output: 'None', explanation: 'A blank term is treated like a missing one.' },
+          { input: "normalize_search('x' * 51)", output: "'x' * 51 (unchanged)", explanation: 'This function does not enforce the metadata.' }
+        ],
+        constraints: ['Use Annotated[str | None, "max_length=50"] as the exact SearchTerm alias.',
+          'Annotate normalize_search(q: SearchTerm = None) -> str | None.', 'Return None for blank or missing input; do not impose a length limit.'],
         prompt: 'Define SearchTerm = Annotated[str | None, "max_length=50"]. Implement normalize_search(q: SearchTerm = None) -> str | None to trim whitespace and return None for blank or missing input. The metadata is descriptive here; do not enforce the length in the function.',
         starterCode: `from typing import Annotated
 
@@ -345,6 +398,17 @@ def normalize_search(q: SearchTerm = None) -> str | None:
 
   const fastapiModule1 = {
     id: 'module-1-python-types', title: 'Module 1: Python Types & Pydantic', status: 'active',
+    prerequisites: [],
+    sectionGraph: [
+      { id: 'section-0', tier: 0, prerequisites: [] },
+      { id: 'section-1', tier: 1, prerequisites: ['section-0'] },
+      { id: 'section-2', tier: 2, prerequisites: ['section-1'] },
+      { id: 'section-3', tier: 2, prerequisites: ['section-1'] },
+      { id: 'section-4', tier: 2, prerequisites: ['section-1'] },
+      { id: 'section-5', tier: 3, prerequisites: ['section-2', 'section-3', 'section-4'] },
+      { id: 'section-6', tier: 3, prerequisites: ['section-3'] },
+      { id: 'section-7', tier: 4, prerequisites: ['section-5', 'section-6'] }
+    ],
     description: 'Practice reading Python annotations and predicting how Pydantic and FastAPI use them.',
     references: [
       { title: 'FastAPI: Python Types Intro', url: `${fastapi}python-types/` },

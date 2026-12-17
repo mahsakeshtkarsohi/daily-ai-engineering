@@ -13,7 +13,9 @@ The site is published with GitHub Pages from the `web/` directory by `.github/wo
 - A catalog of courses and modules, starting with FastAPI & Modern APIs.
 - Section quizzes and a full-module quiz, graded in the browser.
 - Short explanations and source links after each answer.
-- Progress saved in your browser with `localStorage`. Nothing is uploaded.
+- Quiz progress stays in your browser and is separated by local username. Existing progress moves to Guest. Sharing a score publicly is optional and requires a separate button click after grading.
+
+Local profiles are not password-protected accounts. Anyone with access to the same browser profile can switch usernames and view their local progress. Use a separate browser or OS profile if you share a device and need privacy from other people using it.
 
 ## Project layout
 
@@ -28,11 +30,16 @@ web/
     fastapi-module-1.js Module 1 content: sections, questions, answers
   quiz/
     engine.js           Pure logic: validate, grade, summarize
-    storage.js          Progress persistence in localStorage
+    storage.js          Local profiles and quiz progress in localStorage
+    python-runner.js    Browser Python runner for coding questions
+    leaderboard.js      Supabase PostgREST client
+    leaderboard-config.js  Public Supabase URL and anon key (blank by default)
   ui/
     app.js              Rendering and event wiring
   styles/
     main.css            All styling for the site
+supabase/
+  leaderboard.sql       Leaderboard schema, access policies, and best-scores view
 ```
 
 How to read it:
@@ -68,8 +75,16 @@ Then visit <http://localhost:8000/> in your browser.
 
 Module question IDs must stay stable, because saved progress refers to them.
 
+## Shared Leaderboard Setup (Supabase)
+
+1. Create a Supabase project and run `supabase/leaderboard.sql` in its SQL Editor.
+2. In `web/quiz/leaderboard-config.js`, paste the HTTPS Project URL and public `anon` key from your project's Settings → API. Never use the `service_role` key or any secret key in the site.
+3. Preview or redeploy `web/`. Submit a quiz, then click **Post to Leaderboard** if you want to publish your username and score. Use **Leaderboard** to view public scores.
+
+Without Supabase configuration, local progress works as usual. Only full-module and section scores can be posted; retry scores and answer details stay local. Posted scores are public, and clearing local progress does not remove a post. The leaderboard is informal: usernames are not verified, and scores come from the browser.
+
 ## Notes
 
-- The site is static. There is no backend and no build tool.
+- The site is static and has no build tool. Supabase is optional and used only for the shared leaderboard.
 - `api/python_types_practice.py` is local practice code. It is not part of the published site.
 - Licensed under the terms in `LICENSE`.
