@@ -1,6 +1,8 @@
 (function () {
   'use strict';
 
+  setupTheme();
+
   const catalog = window.QUIZ_CATALOG;
   const { getQuestionKind, getModuleQuestions, summarizeSections, gradeQuiz, getMissedQuestions, validateCatalog } = window.QuizEngine;
   const python = window.PythonRunner;
@@ -28,24 +30,36 @@
   };
 
   function setupTheme() {
-    const { dataset } = document.documentElement;
-    const select = document.getElementById('theme-select');
-    const preference = window.matchMedia('(prefers-color-scheme: dark)');
-    const resolveSystem = () => {
-      if (dataset.theme === 'system') dataset.resolvedTheme = preference.matches ? 'dark' : 'light';
+    const root = document.documentElement;
+    const buttons = document.querySelectorAll('#theme-switcher button[data-theme-value]');
+    const preference = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const applyTheme = theme => {
+      const resolved = theme === 'dark' || (theme === 'system' && preference?.matches) ? 'dark' : 'light';
+      root.dataset.theme = theme;
+      root.dataset.resolvedTheme = resolved;
+      root.style.colorScheme = resolved;
+      for (const button of buttons) {
+        button.setAttribute('aria-pressed', String(button.dataset.themeValue === theme));
+      }
     };
-    select.value = dataset.theme;
-    preference.addEventListener('change', resolveSystem);
-    resolveSystem();
-    select.addEventListener('change', () => {
-      const theme = select.value;
-      dataset.theme = theme;
-      if (theme === 'system') resolveSystem();
-      else dataset.resolvedTheme = theme;
-      try {
-        localStorage.setItem('dailyAiEngineering.theme.v1', theme);
-      } catch { /* Theme still applies for this page. */ }
-    });
+    const onPreferenceChange = () => {
+      if (root.dataset.theme === 'system') applyTheme('system');
+    };
+
+    const initialTheme = root.dataset.theme;
+    applyTheme(initialTheme === 'dark' || initialTheme === 'light' ? initialTheme : 'system');
+    if (preference?.addEventListener) preference.addEventListener('change', onPreferenceChange);
+    else preference?.addListener?.(onPreferenceChange);
+
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        const theme = button.dataset.themeValue;
+        applyTheme(theme);
+        try {
+          localStorage.setItem('dailyAiEngineering.theme.v1', theme);
+        } catch { /* Theme still applies for this page. */ }
+      });
+    }
   }
 
   function bestScoreLabel(best) {
@@ -826,7 +840,6 @@
     if (focus) window.scrollTo(0, 0);
   }
 
-  setupTheme();
   const errors = validateCatalog(catalog);
   if (errors.length) {
     console.error('Invalid course catalog:', errors);
