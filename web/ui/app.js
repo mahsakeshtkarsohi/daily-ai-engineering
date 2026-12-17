@@ -2,7 +2,9 @@
   'use strict';
 
   const catalog = window.COURSE_CATALOG;
-  const { getModuleQuestions, summarizeSections, gradeQuiz, getMissedQuestions, validateCatalog } = window.QuizEngine;
+  const { getQuestionKind, getModuleQuestions, summarizeSections, gradeQuiz, getMissedQuestions, validateCatalog } = window.QuizEngine;
+  const python = window.PythonRunner;
+  const RUNNER_MISSING = 'Python execution is unavailable because the Python runner failed to load. Reload the page to try again.';
   const app = document.getElementById('app');
   const headerProgress = document.getElementById('header-progress');
   const letters = 'ABCD';
@@ -93,6 +95,7 @@
 
   function renderModule() {
     const all = getModuleQuestions(state.module);
+    const codeCount = all.filter(question => getQuestionKind(question) === 'code').length;
     const sections = summarizeSections(all);
     const best = progress.getModuleProgress(state.course.id, state.module.id)?.best;
     const select = el('select', { id: 'section-select' },
@@ -115,6 +118,7 @@
         el('div', { class: 'start-grid' },
           el('div', { class: 'start-choice' }, el('h3', {}, 'Full module'),
             el('p', { class: 'muted' }, `${sections.length} sections \u00b7 ${all.length} questions`),
+            codeCount ? el('p', {}, pill(`${codeCount} hands-on coding ${codeCount === 1 ? 'exercise' : 'exercises'}`, 'accent')) : null,
             button(`Start Full ${moduleNumber} (${all.length} questions)`, () => startQuiz(null))),
           el('div', { class: 'start-choice' }, el('label', { for: 'section-select' }, 'Practice a specific section'), select, start)))];
   }
@@ -122,9 +126,10 @@
   function startQuiz(sectionId, retryQuestions = null) {
     const questions = retryQuestions || getModuleQuestions(state.module, sectionId);
     if (!questions.length) return;
-    state.quiz = { sectionId, questions, retry: retryQuestions !== null, index: 0, answers: new Map() };
+    state.quiz = { sectionId, questions, retry: retryQuestions !== null, index: 0, answers: new Map(), running: new Map(), submitting: false };
     state.result = null;
     show('quiz');
+    if (python && questions.some(question => getQuestionKind(question) === 'code')) void python.prewarm();
   }
 
   function currentQuestion() {
@@ -132,11 +137,13 @@
   }
 
   function chooseAnswer(index) {
+    if (state.quiz.submitting || getQuestionKind(currentQuestion()) === 'code') return;
     state.quiz.answers.set(currentQuestion().id, index);
     render(`[data-answer="${index}"]`, true);
   }
 
   function moveTo(index) {
+    if (state.quiz.submitting) return;
     state.quiz.index = index;
     render('#question-title');
   }
@@ -161,41 +168,212 @@
     return el('progress', { value, max, 'aria-label': label });
   }
 
+  function isEdited(question, answer) {
+    const code = answer?.code.trim();
+    return Boolean(code && code !== question.starterCode.trim());
+  }
+
+  function isAnswered(quiz, question) {
+    const answer = quiz.answers.get(question.id);
+    return getQuestionKind(question) === 'choice' ? quiz.answers.has(question.id) : Boolean(answer?.ran || isEdited(question, answer));
+  }
+
+  function answeredCount(quiz) {
+    return quiz.questions.filter(question => isAnswered(quiz, question)).length;
+  }
+
+  function refreshQuizProgress(quiz) {
+    if (state.view !== 'quiz' || state.quiz !== quiz) return;
+    const count = answeredCount(quiz);
+    const answeredNode = app.querySelector('#answered-count');
+    if (answeredNode) answeredNode.textContent = `${count} answered`;
+    const earlySubmit = app.querySelector('#submit-early');
+    if (earlySubmit) earlySubmit.hidden = count === 0 && !quiz.submitting;
+    app.querySelectorAll('[data-question-dot]').forEach((dot, index) => {
+      const answered = isAnswered(quiz, quiz.questions[index]);
+      dot.classList.toggle('answered', answered);
+      dot.setAttribute('aria-label', `Question ${index + 1}: ${answered ? 'answered' : 'unanswered'}`);
+    });
+    quiz.refreshEditor?.();
+  }
+
+  function codeStatus(answer, running = false) {
+    if (running) return ['Running tests…', 'accent'];
+    if (answer?.stale) return ['Edited — run again', 'warning'];
+    if (!answer?.ran) return ['Not attempted', ''];
+    return answer.passed ? ['Passed', 'success'] : ['Failed', 'warning'];
+  }
+
+  function runQuestion(quiz, question) {
+    const id = question.id;
+    if (quiz.running.has(id)) return quiz.running.get(id);
+    const code = quiz.answers.get(id)?.code ?? question.starterCode;
+    if (!python) {
+      quiz.answers.set(id, { code, passed: false, output: RUNNER_MISSING, ran: true, stale: false, error: RUNNER_MISSING });
+      refreshQuizProgress(quiz);
+      return Promise.resolve();
+    }
+    const run = python.runCodeTests(code, question.testCode, { packages: question.packages }).then(result => {
+      const current = quiz.answers.get(id)?.code ?? question.starterCode;
+      const output = [result.summary, result.stdout && `stdout:\n${result.stdout.trimEnd()}`,
+        result.stderr && `stderr:\n${result.stderr.trimEnd()}`, result.error].filter(Boolean).join('\n\n');
+      quiz.answers.set(id, { code: current, passed: result.passed, output, ran: true, stale: current !== code, error: result.error });
+    }).finally(() => {
+      quiz.running.delete(id);
+      refreshQuizProgress(quiz);
+    });
+    quiz.running.set(id, run);
+    refreshQuizProgress(quiz);
+    return run;
+  }
+
+  function indentEditor(editor, outdent) {
+    const { value, selectionStart: start, selectionEnd: end } = editor;
+    if (!outdent && start === end) {
+      editor.setRangeText('    ', start, end, 'end');
+      return;
+    }
+    const first = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
+    const lastBreak = value.indexOf('\n', start === end ? end : end - 1);
+    const last = lastBreak === -1 ? value.length : lastBreak;
+    const lines = value.slice(first, last).split('\n');
+    const changed = lines.map(line => outdent ? line.replace(/^(?: {1,4}|\t)/, '') : `    ${line}`);
+    editor.setRangeText(changed.join('\n'), first, last, start === end ? 'end' : 'select');
+    if (start === end) {
+      const caret = Math.max(first, start + changed[0].length - lines[0].length);
+      editor.setSelectionRange(caret, caret);
+    }
+  }
+
+  function renderCodeEditor(quiz, question) {
+    const id = question.id;
+    const gutter = el('div', { class: 'editor-gutter', 'aria-hidden': 'true' });
+    const numbers = el('div', {});
+    gutter.append(numbers);
+    const editor = el('textarea', { id: 'python-editor', class: 'python-input', wrap: 'off', spellcheck: 'false',
+      autocapitalize: 'off', autocorrect: 'off', autocomplete: 'off', 'aria-describedby': 'editor-hint' });
+    editor.value = quiz.answers.get(id)?.code ?? question.starterCode;
+    editor.readOnly = quiz.submitting;
+    const status = el('span', { role: 'status' });
+    const output = el('pre', { class: 'test-console', tabindex: '0', 'aria-label': 'Python test output' });
+    const run = button('Run Tests', () => runQuestion(quiz, question));
+    const reset = button('Reset Code', () => {
+      quiz.answers.delete(id);
+      editor.value = question.starterCode;
+      editor.scrollTop = editor.scrollLeft = 0;
+      syncLines();
+      refreshQuizProgress(quiz);
+      editor.focus();
+    }, 'secondary');
+    const refresh = () => {
+      const answer = quiz.answers.get(id);
+      const running = quiz.running.has(id);
+      const [label, kind] = codeStatus(answer, running);
+      if (status.textContent !== label) status.textContent = label;
+      status.className = `pill ${kind}`;
+      const text = running ? 'Running Python tests…' : answer?.stale ? `Output from the previous run:\n\n${answer.output}` :
+        answer?.output || 'Test output will appear here.';
+      if (output.textContent !== text) output.textContent = text;
+      run.disabled = reset.disabled = running || quiz.submitting;
+    };
+    const syncScroll = () => { gutter.scrollTop = editor.scrollTop; };
+    let lineCount = 0;
+    function syncLines() {
+      const count = editor.value.split('\n').length;
+      if (lineCount !== count) numbers.textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n');
+      lineCount = count;
+      syncScroll();
+    }
+    function recordEdit() {
+      const previous = quiz.answers.get(id);
+      if (previous?.code !== editor.value) {
+        quiz.answers.set(id, { passed: false, output: '', ran: false, error: '', ...previous,
+          code: editor.value, stale: Boolean(previous?.ran) });
+      }
+      syncLines();
+      refreshQuizProgress(quiz);
+    }
+    editor.addEventListener('input', recordEdit);
+    editor.addEventListener('scroll', syncScroll);
+    let letTabLeave = false;
+    editor.addEventListener('blur', () => { letTabLeave = false; });
+    editor.addEventListener('keydown', event => {
+      if (event.isComposing || editor.readOnly) return;
+      if (event.key === 'Escape') {
+        letTabLeave = true;
+        return;
+      }
+      if (event.key === 'Tab' && letTabLeave) return;
+      letTabLeave = false;
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        if (!run.disabled) runQuestion(quiz, question);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        indentEditor(editor, event.shiftKey);
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        const { selectionStart: start, selectionEnd: end, value } = editor;
+        const line = value.slice(0, start).split('\n').at(-1);
+        const indent = line.match(/^[ \t]*/)[0] + (line.trimEnd().endsWith(':') ? '    ' : '');
+        editor.setRangeText(`\n${indent}`, start, end, 'end');
+      } else return;
+      recordEdit();
+    });
+    quiz.refreshEditor = refresh;
+    syncLines();
+    refresh();
+    return el('div', { class: 'python-editor' }, el('label', { for: editor.id }, 'Your Python code'),
+      el('div', { class: 'editor-frame' }, gutter, editor),
+      el('p', { id: 'editor-hint', class: 'keyboard-hint muted' }, 'Tab / Shift+Tab to indent / outdent, Ctrl/⌘ + Enter to run tests. Press Esc then Tab to leave the editor.'),
+      el('div', { class: 'editor-toolbar' }, run, reset, status), output);
+  }
+
   function renderQuiz() {
-    const { questions, answers, index, retry, sectionId } = state.quiz;
+    const quiz = state.quiz;
+    const { questions, answers, index, retry, sectionId, submitting } = quiz;
     const question = currentQuestion();
     const selected = answers.get(question.id);
+    const isCode = getQuestionKind(question) === 'code';
+    const count = answeredCount(quiz);
     const last = index === questions.length - 1;
+    quiz.refreshEditor = null;
     const dots = questions.map((item, position) => {
-      const answered = answers.has(item.id);
+      const answered = isAnswered(quiz, item);
       return button(String(position + 1), () => moveTo(position), `dot ${answered ? 'answered' : ''}`, {
         'aria-label': `Question ${position + 1}: ${answered ? 'answered' : 'unanswered'}`,
-        'aria-current': index === position ? 'step' : null
+        'aria-current': index === position ? 'step' : null, 'data-question-dot': '', disabled: submitting ? '' : null
       });
     });
     return [breadcrumb(true), el('div', { class: 'quiz-heading' }, el('p', { class: 'eyebrow' }, retry ? 'Retry missed questions' : sectionId ? 'Section practice' : 'Full module quiz'),
       el('h1', { id: 'view-title', tabindex: '-1' }, state.module.title)), referenceBar(question),
       el('section', { class: 'panel quiz-progress', 'aria-label': 'Quiz progress' },
         el('div', { class: 'spread' }, el('strong', { id: 'question-position' }, `Question ${index + 1} of ${questions.length}`),
-          el('span', { class: 'muted' }, `${answers.size} answered`)),
+          el('span', { id: 'answered-count', class: 'muted' }, `${count} answered`)),
         meter(index + 1, questions.length, 'Current question position'),
         el('nav', { class: 'dots', 'aria-label': 'Jump to question' }, dots),
         el('p', { class: 'dot-key muted' }, el('span', { class: 'answered-key' }, 'Answered'), el('span', {}, 'Unanswered'))),
       el('section', { class: 'panel question-card', 'aria-labelledby': 'question-title' },
-        pill(question.sectionTitle, 'accent'),
+        el('div', { class: 'question-meta' }, pill(question.sectionTitle, 'accent'), isCode ? pill('Code Editor') : null),
         el('h2', { id: 'question-title', tabindex: '-1', 'aria-describedby': 'question-position' }, question.prompt), codeBlock(question.code),
-        el('div', { class: 'options', role: 'group', 'aria-label': 'Choose an answer' }, question.options.map((option, i) =>
+        isCode ? renderCodeEditor(quiz, question) : el('div', { class: 'options', role: 'group', 'aria-label': 'Choose an answer' }, question.options.map((option, i) =>
           button(el('span', { class: 'option-body' }, el('span', { class: 'letter' }, letters[i]), el('span', {}, option)),
-            () => chooseAnswer(i), 'option', { 'aria-pressed': i === selected, 'data-answer': i }))),
-        el('p', { class: 'keyboard-hint muted' }, 'Keyboard: press 1 to 4 or A to D to choose an option.'),
+            () => chooseAnswer(i), 'option', { 'aria-pressed': i === selected, 'data-answer': i, disabled: submitting ? '' : null }))),
+        isCode ? null : el('p', { class: 'keyboard-hint muted' }, 'Keyboard: press 1 to 4 or A to D to choose an option.'),
+        submitting ? el('p', { id: 'submit-status', role: 'status', tabindex: '-1', class: 'muted' }, 'Running Python tests…') : null,
         el('div', { class: 'quiz-actions' },
-          button('Previous', () => moveTo(index - 1), 'secondary', { disabled: index === 0 ? '' : null }),
-          answers.size > 0 && !last ? button('Submit early', requestSubmit, 'text') : null,
-          last ? button('Submit Quiz', requestSubmit) : button('Next', () => moveTo(index + 1))))];
+          button('Previous', () => moveTo(index - 1), 'secondary', { disabled: index === 0 || submitting ? '' : null }),
+          last ? null : button('Submit early', requestSubmit, 'text', { id: 'submit-early', hidden: count || submitting ? null : '', disabled: submitting ? '' : null }),
+          last ? button('Submit Quiz', requestSubmit, '', { disabled: submitting ? '' : null }) :
+            button('Next', () => moveTo(index + 1), '', { disabled: submitting ? '' : null })))];
   }
 
   function requestSubmit() {
-    const unanswered = state.quiz.questions.length - state.quiz.answers.size;
+    if (state.quiz.submitting) return;
+    const unanswered = state.quiz.questions.length - answeredCount(state.quiz);
     if (!unanswered) {
       submitQuiz();
       return;
@@ -211,9 +389,32 @@
     dialog.showModal();
   }
 
-  function submitQuiz() {
-    state.result = gradeQuiz(state.quiz.questions, state.quiz.answers);
-    const { sectionId, retry } = state.quiz;
+  async function submitQuiz() {
+    const quiz = state.quiz;
+    if (quiz.submitting) return;
+    const pending = question => {
+      if (getQuestionKind(question) !== 'code') return false;
+      const answer = quiz.answers.get(question.id);
+      return answer?.stale || (!answer?.ran && isEdited(question, answer));
+    };
+    if (quiz.running.size || quiz.questions.some(pending)) {
+      quiz.submitting = true;
+      try {
+        render('#submit-status', true);
+        await Promise.all(quiz.running.values());
+        for (const question of quiz.questions) {
+          if (state.view !== 'quiz' || state.quiz !== quiz) break;
+          if (pending(question)) await runQuestion(quiz, question);
+        }
+      } finally {
+        quiz.submitting = false;
+        // Keep the quiz usable if submission failed or the learner navigated away mid-run.
+        if (state.view === 'quiz' && state.quiz === quiz) render();
+      }
+    }
+    if (state.view !== 'quiz' || state.quiz !== quiz) return;
+    state.result = gradeQuiz(quiz.questions, quiz.answers);
+    const { sectionId, retry } = quiz;
     state.saved = progress.saveResult(state.course.id, state.module.id, { sectionId, retry }, state.result);
     state.filter = 'all';
     show('results');
@@ -221,6 +422,13 @@
 
   function optionLabel(question, index) {
     return index === null ? 'No answer selected' : `${letters[index]}. ${question.options[index]}`;
+  }
+
+  function reviewCode(question, answer) {
+    return [el('h4', {}, 'Submitted code'),
+      codeBlock(answer?.code) || el('p', { class: 'muted' }, 'No code submitted.'),
+      answer?.output ? el('pre', { class: 'test-console', tabindex: '0', 'aria-label': 'Python test output' }, answer.output) : null,
+      el('h4', {}, 'Reference solution'), codeBlock(question.solution)];
   }
 
   function renderReview(result) {
@@ -232,13 +440,14 @@
         el('div', { class: 'filter-buttons', role: 'group', 'aria-label': 'Filter review' }, filters.map(([value, label]) =>
             button(label, () => { state.filter = value; render(`[data-filter="${value}"]`, true); }, 'filter',
             { 'aria-pressed': value === state.filter, 'data-filter': value })))),
-      cards.length ? cards.map(({ question, selectedIndex, isCorrect, number }) =>
+      cards.length ? cards.map(({ question, kind, selectedIndex, codeAnswer, isCorrect, number }) =>
         el('article', { class: 'panel review-card' },
           el('div', { class: 'review-meta' }, pill(`Question ${number}`),
-            pill(isCorrect ? 'Correct' : selectedIndex === null ? 'Unanswered' : 'Missed', isCorrect ? 'success' : 'warning'),
+            kind === 'code' ? pill(...codeStatus(codeAnswer)) :
+              pill(isCorrect ? 'Correct' : selectedIndex === null ? 'Unanswered' : 'Missed', isCorrect ? 'success' : 'warning'),
             el('span', { class: 'muted' }, question.sectionTitle)),
           el('h3', {}, question.prompt), codeBlock(question.code),
-          el('dl', { class: 'answer-summary' },
+          kind === 'code' ? reviewCode(question, codeAnswer) : el('dl', { class: 'answer-summary' },
             el('dt', {}, 'Your answer'), el('dd', {}, optionLabel(question, selectedIndex)),
             el('dt', {}, 'Right answer'), el('dd', {}, optionLabel(question, question.correctIndex))),
           el('p', {}, question.explanation), referenceLink(question.reference))) :
@@ -302,7 +511,8 @@
   });
 
   document.addEventListener('keydown', event => {
-    if (state.view !== 'quiz' || event.ctrlKey || event.metaKey || event.altKey || event.repeat ||
+    if (state.view !== 'quiz' || state.quiz.submitting || getQuestionKind(currentQuestion()) === 'code' ||
+        event.ctrlKey || event.metaKey || event.altKey || event.repeat ||
         event.isComposing || app.querySelector('dialog[open]') ||
         event.target.closest?.('input, textarea, select, [contenteditable]')) return;
     const key = event.key.toUpperCase();

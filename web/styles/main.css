@@ -97,9 +97,20 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 100px; }
 .dot-key span { display: inline-flex; align-items: center; gap: .3rem; }
 .dot-key span::before { content: ''; height: .55rem; width: .55rem; border: 1px solid currentColor; border-radius: 50%; }
 .dot-key .answered-key::before { background: currentColor; }
-.question-card > .pill { justify-self: start; }
+.question-meta, .editor-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 pre { margin: 0; max-width: 100%; overflow: auto; background: #111e37; color: #f3f7ff; padding: .8rem 1rem; border-radius: .7rem; tab-size: 4; }
 code { font: .91rem/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.python-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+.python-editor label { font-weight: 700; }
+.editor-frame { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: stretch; border: 1px solid var(--control-line); border-radius: .7rem; background: #111e37; }
+.editor-frame:focus-within { outline: 3px solid var(--focus); outline-offset: 3px; }
+.editor-gutter, .python-input, .test-console { font: .91rem/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.editor-gutter { overflow: hidden; min-height: 0; height: 100%; contain: size; width: 3.2rem; text-align: right; white-space: pre; user-select: none; color: #b3c4e4; background: #162641; border-inline-end: 1px solid #304263; border-radius: .65rem 0 0 .65rem; }
+.editor-gutter > div { padding: .7rem .65rem 2rem 0; }
+.python-input { display: block; width: 100%; height: 16rem; padding: .7rem .85rem 2rem; border: 0; border-radius: 0 .65rem .65rem 0; resize: none; tab-size: 4; white-space: pre; overflow: auto; color: #f3f7ff; background: #111e37; color-scheme: dark; }
+.python-input:focus-visible { outline: none; }
+.editor-toolbar .pill { margin-inline-start: auto; }
+.test-console { max-height: 15rem; min-height: 3rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .token-keyword { color: #dbc7ff; }
 .token-string { color: #a9edc0; }
 .token-number { color: #ffcf9e; }
@@ -145,4 +156,7 @@ dialog p { margin-block: .8rem; }
   .section-score .spread { align-items: start; }
   .answer-summary { grid-template-columns: 1fr; }
   .answer-summary dd + dt { margin-top: .25rem; }
+  .python-input { height: 13rem; padding-inline: .55rem; font-size: max(1rem, 16px); line-height: 1.5; }
+  .editor-gutter { width: 2.65rem; font-size: max(1rem, 16px); line-height: 1.5; }
+  .editor-toolbar .pill { margin-inline-start: 0; }
 }

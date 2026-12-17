@@ -1,6 +1,10 @@
 (function (root) {
   'use strict';
 
+  function getQuestionKind(question) {
+    return question.kind === 'code' ? 'code' : 'choice';
+  }
+
   function getModuleQuestions(module, sectionId) {
     const questions = module.questions || [];
     return sectionId == null ? [...questions] : questions.filter(question => question.sectionId === sectionId);
@@ -23,16 +27,20 @@
     const details = questions.map(question => {
       const value = answersMap instanceof Map ? answersMap.get(question.id) :
         answersMap && Object.prototype.hasOwnProperty.call(answersMap, question.id) ? answersMap[question.id] : undefined;
-      const selectedIndex = Number.isInteger(value) && value >= 0 && value < question.options.length ? value : null;
-      const isCorrect = selectedIndex === question.correctIndex;
+      const kind = getQuestionKind(question);
+      const selectedIndex = kind === 'choice' && Number.isInteger(value) && value >= 0 && value < question.options.length ? value : null;
+      const codeAnswer = kind === 'code' && value && typeof value === 'object' ? value : null;
+      const hasAnswer = kind === 'choice' ? selectedIndex !== null : Boolean(codeAnswer && (codeAnswer.ran ||
+        (typeof codeAnswer.code === 'string' && codeAnswer.code.trim() !== '' && codeAnswer.code.trim() !== question.starterCode.trim())));
+      const isCorrect = kind === 'choice' ? selectedIndex === question.correctIndex : Boolean(codeAnswer?.passed === true && !codeAnswer.stale);
       const section = sections.get(question.sectionId) || {
         title: question.sectionTitle, total: 0, answered: 0, correct: 0, percentage: 0
       };
       sections.set(question.sectionId, section);
       section.total++;
-      if (selectedIndex !== null) { answered++; section.answered++; }
+      if (hasAnswer) { answered++; section.answered++; }
       if (isCorrect) { correct++; section.correct++; }
-      return { question, selectedIndex, isCorrect };
+      return { question, kind, selectedIndex, codeAnswer, isCorrect };
     });
     const percentage = (score, total) => total ? Math.round(100 * score / total) : 0;
     for (const section of sections.values()) {
@@ -91,11 +99,24 @@
             errors.push(`${name}: inconsistent section title.`);
           }
           sectionTitles.set(sectionId, sectionTitle);
-          if (!Array.isArray(options) || options.length !== 4 || ![...options].every(text) ||
-              new Set(options.map(option => typeof option === 'string' ? option.trim() : option)).size !== 4) {
-            errors.push(`${name}: expected four distinct options.`);
+          if (question.kind !== undefined && question.kind !== 'choice' && question.kind !== 'code') {
+            errors.push(`${name}: invalid question kind.`);
           }
-          if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex > 3) errors.push(`${name}: invalid correct index.`);
+          if (getQuestionKind(question) === 'code') {
+            for (const field of ['starterCode', 'testCode', 'solution']) {
+              if (!text(question[field])) errors.push(`${name}: missing or invalid ${field}.`);
+            }
+            if ('options' in question || 'correctIndex' in question) errors.push(`${name}: code questions cannot have options or a correct index.`);
+            if (question.packages !== undefined && (!Array.isArray(question.packages) || ![...question.packages].every(text))) {
+              errors.push(`${name}: expected a list of non-empty package names.`);
+            }
+          } else {
+            if (!Array.isArray(options) || options.length !== 4 || ![...options].every(text) ||
+                new Set(options.map(option => typeof option === 'string' ? option.trim() : option)).size !== 4) {
+              errors.push(`${name}: expected four distinct options.`);
+            }
+            if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex > 3) errors.push(`${name}: invalid correct index.`);
+          }
           if (!reference(question.reference)) errors.push(`${name}: invalid reference.`);
         }
       }
@@ -103,7 +124,7 @@
     return errors;
   }
 
-  const engine = { getModuleQuestions, summarizeSections, gradeQuiz, getMissedQuestions, validateCatalog };
+  const engine = { getQuestionKind, getModuleQuestions, summarizeSections, gradeQuiz, getMissedQuestions, validateCatalog };
   if (root) root.QuizEngine = engine;
   if (typeof module !== 'undefined' && module.exports) module.exports = engine;
 })(typeof window !== 'undefined' ? window : null);

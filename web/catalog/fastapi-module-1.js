@@ -47,9 +47,28 @@
         reference: types('simple-types', 'FastAPI: Simple types')
       },
       {
-        id: '1-3', prompt: 'Which signature best describes a function that takes raw bytes and returns decoded text?',
-        options: ['def decode(raw: str) -> bytes:', 'def decode(raw: bytes) -> str:', 'def decode(raw: bytes) -> bytes:', 'def decode(raw: int) -> str:'],
-        correctIndex: 1, explanation: 'bytes describes binary data and str describes decoded text. The actual decoding still needs to happen in the function body.',
+        id: '1-3', kind: 'code',
+        prompt: 'Implement decode_payload(raw: bytes) -> str to decode UTF-8 bytes, and is_adult(age: int) -> bool to return whether age is at least 18. Add the scalar annotations to both functions.',
+        starterCode: `def decode_payload(raw):
+    ...
+
+
+def is_adult(age):
+    ...`,
+        testCode: `from typing import get_type_hints
+
+assert decode_payload(b'hello') == 'hello', 'Decode bytes into text.'
+assert decode_payload('café'.encode('utf-8')) == 'café', 'Decode UTF-8, including non-ASCII text.'
+assert is_adult(17) is False and is_adult(18) is True and is_adult(42) is True, 'Use 18 as the cutoff and return a bool.'
+assert get_type_hints(decode_payload) == {'raw': bytes, 'return': str}, 'Annotate decode_payload.'
+assert get_type_hints(is_adult) == {'age': int, 'return': bool}, 'Annotate is_adult.'`,
+        solution: `def decode_payload(raw: bytes) -> str:
+    return raw.decode('utf-8')
+
+
+def is_adult(age: int) -> bool:
+    return age >= 18`,
+        explanation: 'Annotations describe binary data, decoded text, and Boolean results; the function bodies still perform the conversion and comparison.',
         reference: types('simple-types', 'FastAPI: Simple types')
       }
     ] },
@@ -61,15 +80,38 @@
         reference: types('list', 'FastAPI: List types')
       },
       {
-        id: '2-2', prompt: 'Which hint describes a mapping from user names to lists of integer scores?',
-        options: ['dict[list[int], str]', 'list[dict[str, int]]', 'dict[str, list[int]]', 'dict[str, int]'],
-        correctIndex: 2, explanation: 'The first argument to dict is the key type. The second is the value type, which can itself be a generic such as list[int].',
+        id: '2-2', kind: 'code',
+        prompt: 'Implement average_scores(scores: dict[str, list[int]]) -> dict[str, float]. Return a new dictionary with each name mapped to its mean score, or 0.0 if its score list is empty.',
+        starterCode: `def average_scores(scores):
+    ...`,
+        testCode: `from typing import get_type_hints
+
+scores = {'Ada': [2, 5], 'Grace': [], 'Lin': [8]}
+result = average_scores(scores)
+assert result == {'Ada': 3.5, 'Grace': 0.0, 'Lin': 8.0}, 'Return each mean, including 0.0 for empty lists.'
+assert all(isinstance(value, float) for value in result.values()), 'Return float values.'
+assert result is not scores and scores['Ada'] == [2, 5], 'Return a new dictionary.'
+assert average_scores({}) == {}, 'Handle an empty dictionary.'
+assert get_type_hints(average_scores) == {'scores': dict[str, list[int]], 'return': dict[str, float]}, 'Annotate the nested input and output types.'`,
+        solution: `def average_scores(scores: dict[str, list[int]]) -> dict[str, float]:
+    return {name: sum(values) / len(values) if values else 0.0
+            for name, values in scores.items()}`,
+        explanation: 'A dictionary annotation gives key and value types. Here each input value is itself a typed list, while each output value is a float.',
         reference: types('dict', 'FastAPI: Dict types')
       },
       {
-        id: '2-3', prompt: 'Which annotation describes exactly two positions: a string label followed by an integer count?',
-        options: ['tuple[str, int]', 'tuple[str | int, ...]', 'list[str | int]', 'set[str | int]'],
-        correctIndex: 0, explanation: 'A tuple with separately listed types gives each position a type. The ellipsis form instead allows a variable number of items.',
+        id: '2-3', kind: 'code',
+        prompt: 'Implement make_tag_count(label: str, count: int) -> tuple[str, int]. Return exactly two items as a tuple: the label with surrounding whitespace removed, then the original count.',
+        starterCode: `def make_tag_count(label, count):
+    ...`,
+        testCode: `from typing import get_type_hints
+
+assert make_tag_count('  machine learning  ', 4) == ('machine learning', 4), 'Strip surrounding whitespace and keep the count.'
+assert make_tag_count(' ai ', 0) == ('ai', 0), 'Keep a zero count.'
+assert get_type_hints(make_tag_count) == {'label': str, 'count': int, 'return': tuple[str, int]}, 'Annotate each tuple position.'`,
+        solution: `def make_tag_count(label: str, count: int) -> tuple[str, int]:
+    return label.strip(), count`,
+        explanation: 'tuple[str, int] describes exactly two positions with distinct types, unlike the variable-length tuple form that uses an ellipsis.',
         reference: types('tuple-and-set', 'FastAPI: Tuple and set types')
       }
     ] },
@@ -81,10 +123,41 @@
         reference: types('union', 'FastAPI: Union types')
       },
       {
-        id: '3-2', prompt: 'Which call is valid in ordinary Python for this signature, and why?',
-        code: 'def show(label: str | None):\n    return label',
-        options: ['show() because None in the union makes label omittable', 'show(None) because None is allowed, but label has no default', 'show() because annotations supply an implicit empty string', 'Neither show() nor show(None) because label must always be a string'],
-        correctIndex: 1, explanation: 'The union describes the values label may hold. Only a default would allow a caller to omit the argument entirely.',
+        id: '3-2', kind: 'code',
+        prompt: 'Implement format_price(amount: float, currency: str | None = None) -> str. Return the amount to two decimal places followed by a space and the uppercase currency (EUR for None). Also implement parse_id(raw: int | str) -> int: keep integers unchanged and convert strings with int(), letting invalid strings raise ValueError.',
+        starterCode: `def format_price(amount, currency=None):
+    ...
+
+
+def parse_id(raw):
+    ...`,
+        testCode: `from typing import get_args, get_type_hints
+
+assert format_price(3) == '3.00 EUR' and format_price(3, None) == '3.00 EUR', 'Use EUR when the currency is omitted or None.'
+assert format_price(12.5, 'usd') == '12.50 USD', 'Format two decimal places and uppercase the currency.'
+assert type(parse_id(4)) is int and parse_id(4) == 4, 'Keep integer IDs unchanged.'
+assert type(parse_id('42')) is int and parse_id('42') == 42, 'Convert a numeric string into an int.'
+try:
+    parse_id('four')
+except ValueError:
+    pass
+else:
+    raise AssertionError('Invalid strings should raise ValueError.')
+price_hints = get_type_hints(format_price)
+assert price_hints.get('amount') is float and price_hints.get('return') is str, 'Annotate the amount and return value.'
+assert set(get_args(price_hints.get('currency'))) == {str, type(None)}, 'Annotate currency as str | None (or Optional[str]).'
+id_hints = get_type_hints(parse_id)
+assert set(get_args(id_hints.get('raw'))) == {int, str} and id_hints.get('return') is int, 'Annotate the ID union and int result.'`,
+        solution: `def format_price(amount: float, currency: str | None = None) -> str:
+    code = 'EUR' if currency is None else currency.upper()
+    return f'{amount:.2f} {code}'
+
+
+def parse_id(raw: int | str) -> int:
+    if isinstance(raw, int):
+        return raw
+    return int(raw)`,
+        explanation: 'A union describes acceptable values, while a default makes a parameter omittable. Checking None or isinstance narrows the type before using it.',
         reference: types('possibly-none', 'FastAPI: Possibly None')
       },
       {
@@ -109,18 +182,83 @@
         reference: types('classes-as-types', 'FastAPI: Classes as types')
       },
       {
-        id: '4-3', prompt: 'You want FastAPI to validate a JSON body with name and age fields. What is the usual way to declare that contract?',
-        options: ['Use a plain Person class annotation and expect FastAPI to call its constructor from JSON', 'Declare person: dict and expect FastAPI to infer required keys from the variable name', 'Declare a Pydantic BaseModel subclass with annotated fields and use it as the parameter type', 'Add a return type annotation and leave the body parameter untyped'],
-        correctIndex: 2, explanation: 'A BaseModel supplies the validation and schema FastAPI uses for a JSON body. A plain class used as a type in ordinary Python does not supply that contract.',
-        reference: guide('body/#create-your-data-model', 'FastAPI: Create a body model')
+        id: '4-3', kind: 'code',
+        prompt: 'Define a Point class with annotated integer fields x and y and a constructor Point(x, y). Implement move(point: Point, dx: int, dy: int) -> Point to return a new Point offset by dx and dy without changing the original.',
+        starterCode: `class Point:
+    ...
+
+
+def move(point, dx, dy):
+    ...`,
+        testCode: `from typing import get_type_hints
+
+point = Point(1, 3)
+shifted = move(point, 2, -4)
+assert isinstance(shifted, Point) and shifted is not point, 'Return a new Point.'
+assert (shifted.x, shifted.y) == (3, -1), 'Add both offsets.'
+assert (point.x, point.y) == (1, 3), 'Do not mutate the original Point.'
+assert move(point, 0, 0) is not point, 'Even without an offset, return a new Point.'
+assert get_type_hints(Point) == {'x': int, 'y': int}, 'Annotate both fields.'
+assert get_type_hints(move) == {'point': Point, 'dx': int, 'dy': int, 'return': Point}, 'Use Point for the parameter and return annotations.'`,
+        solution: `from dataclasses import dataclass
+
+
+@dataclass
+class Point:
+    x: int
+    y: int
+
+
+def move(point: Point, dx: int, dy: int) -> Point:
+    return Point(point.x + dx, point.y + dy)`,
+        explanation: 'User-defined classes are types too. Annotating with Point communicates that callers pass and receive Point instances, rather than bare coordinate pairs.',
+        reference: types('classes-as-types', 'FastAPI: Classes as types')
       }
     ] },
     { id: 'section-5', title: 'Section 5: Pydantic BaseModel', questions: [
       {
-        id: '5-1', prompt: 'What happens with default (non-strict) validation when the following model is built?',
-        code: 'class Item(BaseModel):\n    price: float\n\nitem = Item(price="9.99")',
-        options: ['The model rejects every string passed to a float field', 'The numeric string is parsed and item.price is a float', 'The model keeps the original string as item.price', 'Validation is postponed until model_dump_json()'],
-        correctIndex: 1, explanation: 'Pydantic can coerce a numeric string to float in its default mode. A nonnumeric string such as "nine" fails validation.',
+        id: '5-1', kind: 'code', packages: ['pydantic'],
+        prompt: 'Create an Item(BaseModel) with a name: str, a price: float, and a description: str | None defaulting to None. Write parse_item(payload: dict) -> Item to validate the dictionary using Pydantic. Numeric strings should become floats, and an invalid price should raise ValidationError.',
+        starterCode: `from pydantic import BaseModel
+
+
+class Item(BaseModel):
+    ...
+
+
+def parse_item(payload):
+    ...`,
+        testCode: `from pydantic import BaseModel, ValidationError
+from typing import get_args, get_type_hints
+
+assert issubclass(Item, BaseModel), 'Item must inherit from BaseModel.'
+item = parse_item({'name': 'Mug', 'price': '9.99'})
+assert isinstance(item, Item) and item.name == 'Mug', 'Return a validated Item.'
+assert type(item.price) is float and item.price == 9.99, 'Coerce a numeric string to float.'
+assert item.description is None, 'Default the missing description to None.'
+assert parse_item({'name': 'Pen', 'price': 1, 'description': 'Blue'}).description == 'Blue'
+try:
+    parse_item({'name': 'Mug', 'price': 'nine'})
+except ValidationError:
+    pass
+else:
+    raise AssertionError('An invalid price should raise ValidationError.')
+hints = get_type_hints(Item)
+assert hints.get('name') is str and hints.get('price') is float, 'Annotate name and price.'
+assert set(get_args(hints.get('description'))) == {str, type(None)}, 'Allow str or None in description.'
+assert get_type_hints(parse_item) == {'payload': dict, 'return': Item}, 'Annotate the parser.'`,
+        solution: `from pydantic import BaseModel
+
+
+class Item(BaseModel):
+    name: str
+    price: float
+    description: str | None = None
+
+
+def parse_item(payload: dict) -> Item:
+    return Item.model_validate(payload)`,
+        explanation: 'Unlike plain Python annotations, Pydantic uses the field types at runtime. It coerces compatible input, supplies defaults, and raises ValidationError for invalid input.',
         reference: model('concepts/models/#data-conversion', 'Pydantic: Data conversion')
       },
       {
@@ -145,9 +283,34 @@
         reference: guide('query-params-str-validations/#add-query-to-annotated-in-the-q-parameter', 'FastAPI: Add Query to Annotated')
       },
       {
-        id: '6-2', prompt: 'Why define SearchTerm = Annotated[str, Query(min_length=3)] and use SearchTerm in two endpoints?',
-        options: ['The alias shares the type and validation metadata without repeating the rule', 'The alias ensures both requests share the same runtime value', 'It changes the query parameter name to SearchTerm in both routes', 'It converts a query parameter to a JSON body field'],
-        correctIndex: 0, explanation: 'An alias can carry both the base type and metadata. Both signatures apply the same rule while each parameter keeps its own name and value.',
+        id: '6-2', kind: 'code',
+        prompt: 'Define SearchTerm = Annotated[str | None, "max_length=50"]. Implement normalize_search(q: SearchTerm = None) -> str | None to trim whitespace and return None for blank or missing input. The metadata is descriptive here; do not enforce the length in the function.',
+        starterCode: `from typing import Annotated
+
+
+def normalize_search(q=None):
+    ...`,
+        testCode: `from typing import Annotated, get_args, get_origin, get_type_hints
+
+assert normalize_search() is None and normalize_search(None) is None, 'Handle missing input.'
+assert normalize_search(' \t') is None, 'Return None for blank input.'
+assert normalize_search('  fast api  ') == 'fast api', 'Trim surrounding whitespace.'
+assert normalize_search('x' * 51) == 'x' * 51, 'The metadata does not enforce a length limit by itself.'
+hints = get_type_hints(normalize_search, include_extras=True)
+assert hints.get('q') == SearchTerm and get_origin(SearchTerm) is Annotated, 'Annotate q with the SearchTerm alias.'
+base, *metadata = get_args(SearchTerm)
+assert set(get_args(base)) == {str, type(None)} and metadata == ['max_length=50'], 'Use the optional string base and exact metadata.'
+assert set(get_args(hints.get('return'))) == {str, type(None)}, 'Return a str or None.'`,
+        solution: `from typing import Annotated
+
+SearchTerm = Annotated[str | None, "max_length=50"]
+
+
+def normalize_search(q: SearchTerm = None) -> str | None:
+    if q is None:
+        return None
+    return q.strip() or None`,
+        explanation: 'Annotated keeps a base type and additional metadata together. A library can read that metadata; plain Python will not apply a validation rule on its own.',
         reference: guide('query-params-str-validations/#advantages-of-annotated', 'FastAPI: Advantages of Annotated')
       },
       {
