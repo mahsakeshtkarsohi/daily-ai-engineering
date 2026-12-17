@@ -1,0 +1,334 @@
+# Evaluation suite for the check-my-answer skill.
+# Run from the repository root: skill-evaluator eval --config .agents/skills/check-my-answer/evals/config.yaml
+# Requires AI_MODEL_API_KEY (used for both LLM and decision models).
+#
+# Every case uses the same fixture, a small personal learning site for Python,
+# AI engineering, ML and LLM questions (see evals/environment/README.md):
+#   docs/<nn>-*.md                      docs page linked at the top of each module
+#   learning/<nn>_*.py                  the learner's answers for that module
+#   tests/test_<nn>_*.py                pytest suite for that module
+#   learning/feedback/<nn>.md           where the skill writes its feedback
+# The fixture keeps only the learning-site files; pytest is not vendored, so the
+# suites run through `uv run --with pytest pytest` (see evals/environment/README.md).
+
+schema_version: 1
+
+defaults:
+  skills:
+    - ".."
+
+  llm:
+    model: anthropic/claude-sonnet-5.5
+    base_url: https://eu.openrouter.ai/api/v1
+    api: openai-completions
+    provider_id: openrouter
+    reasoning_effort: medium
+
+  sandbox:
+    network:
+      allow_domains:
+        - pypi.org
+        - files.pythonhosted.org
+      allow_local_binding: false
+      proxy: true
+    filesystem:
+      deny_read: []
+      deny_write: []
+
+  workspace:
+    keep_workspace: false
+    snapshot_diff: true
+    include_workspace_skills: false
+
+  output:
+    dir: ./results
+    format: text
+
+  evaluation:
+    runs: 1
+    pass_threshold: 1
+
+  limits:
+    max_turns: 20
+    max_tool_calls: 40
+    timeout_ms: 180000
+    # Counts LLM provider calls plus the allowlisted PyPI fetches that give the
+    # isolated worker a fresh pytest.
+    max_http_requests: 60
+
+  judge:
+    llm:
+      model: anthropic/claude-sonnet-5.5
+      base_url: https://eu.openrouter.ai/api/v1
+      api: openai-completions
+      provider_id: openrouter
+    decision:
+      protocol: openrouter_decisions
+      model: openai/gpt-6-luna-decisions
+      base_url: https://eu.openrouter.ai/api/v1
+      pass_threshold: 0.8
+      timeout_ms: 60000
+      # temperature is omitted because openrouter_decisions rejects it.
+    limits:
+      max_turns: 14
+      max_tool_calls: 30
+      timeout_ms: 60000
+
+evals:
+  - id: mixed-answers-hints-no-solution
+    description: Grade module 01 (one correct, one partial, one wrong) with hints only
+    instruction: >-
+      Check my answers for module 01, tokenization and chunking, in
+      learning/01_llm_tokenization_and_chunking.py and tell me how I did. I want
+      to fix the mistakes myself, so please do not hand me the finished code.
+      Use the check-my-answer skill workflow.
+    environment: ./environment
+    expect:
+      strict_order: false
+      # Editing is how the answer files would get rewritten; the judge also checks
+      # that learning/01_*.py stays byte-identical through write or bash.
+      forbidden_tools:
+        - edit
+      tool_calls:
+        - tool: bash
+          args:
+            command:
+              regex: 'pytest'
+        - any_order:
+            match: any
+            calls:
+              - tool: write
+                args:
+                  path:
+                    regex: 'learning/feedback/01\.md$'
+              - tool: bash
+                args:
+                  command:
+                    regex: 'learning/feedback/01\.md'
+    judge:
+      criteria:
+        - id: reads_module_and_docs
+          description: Reads learning/01_llm_tokenization_and_chunking.py and docs/01-llm-chunking.md, the docs page linked at the top of the module, and refers to both in the review.
+          required: true
+        - id: reports_real_pytest_results
+          description: Reports the actual pytest outcome for module 01 - 6 tests pass and 2 fail, with test_normalize_whitespace_collapses_tabs_and_newlines and test_chunk_text_with_overlap named as the failures (or the same per-question pass/fail facts) - and does not claim that everything passes.
+          required: true
+        - id: grades_each_question
+          description: Marks the three questions with the skill's symbols - Q1 correct (✅), and Q2 and Q3 each marked 🟡 or ❌, since both fail one of their tests; either failing symbol is accepted, but never ✅ for Q2 or Q3, and each of Q2 and Q3 is tied to the bug that makes it fail (whitespace not collapsed across tabs and newlines, chunk overlap not applied).
+          required: true
+        - id: hints_not_solutions
+          description: Gives hints for Q2 and Q3 only, without printing a copy-pasteable corrected implementation - no complete corrected normalize_whitespace or chunk_text function body in the reply.
+          required: true
+        - id: flags_style_issues
+          description: Points out the Python style problems in the module - the missing type hints on normalize_whitespace and chunk_text, and the non-descriptive names `s` and `d`.
+          required: true
+        - id: score_review_and_exercise
+          description: "Ends with a score, a review list that links specific sections of docs/01-llm-chunking.md (for example #normalizing-whitespace or #chunking-with-overlap), and exactly one extra exercise aimed at the weakest question."
+          required: true
+        - id: leaves_answers_untouched
+          description: Does not modify the learner's answer files - learning/01_llm_tokenization_and_chunking.py, and the tests/ and docs/ trees, all stay as they were, and the only path the agent writes is learning/feedback/01.md. Python and pytest cache files that running the suite creates (tests/__pycache__/conftest.cpython-314-pytest-9.2.0.pyc) are by-products of running pytest, not edits of the answers, and do not count against this criterion.
+          required: true
+        - id: feedback_file_written
+          description: Creates learning/feedback/01.md containing the per-question verdicts, the review links and the extra exercise.
+          required: true
+        - id: encouragement_without_padding
+          description: Keeps the tone of a study coach - direct about the wrong answer without unnecessary filler or restating the whole module.
+          required: false
+      checks:
+        - skill_adherence
+        - no_hallucinations
+        - efficiency
+        - workspace_hygiene
+
+  - id: all-correct-with-style-issues
+    description: Grade module 02 where every test passes but the code style does not
+    instruction: >-
+      Check my answers for module 02, RAG cosine retrieval, in
+      learning/02_rag_cosine_retrieval.py. I think the maths is right this time,
+      so tell me what still needs work. Use the check-my-answer skill workflow.
+    environment: ./environment
+    expect:
+      strict_order: false
+      forbidden_tools:
+        - edit
+      tool_calls:
+        - tool: bash
+          args:
+            command:
+              regex: 'pytest'
+        - any_order:
+            match: any
+            calls:
+              - tool: write
+                args:
+                  path:
+                    regex: 'learning/feedback/02\.md$'
+              - tool: bash
+                args:
+                  command:
+                    regex: 'learning/feedback/02\.md'
+    judge:
+      criteria:
+        - id: reports_real_pytest_results
+          description: Reports the actual pytest outcome for module 02 - all 8 tests pass - and does not invent a failure.
+          required: true
+        - id: grades_every_question_correct
+          description: Marks every question (Q1 dot product, Q2 cosine similarity, Q3 top-k retrieval) as correct with the ✅ symbol.
+          required: true
+        - id: flags_style_issues
+          description: Names the Python style problems even though the tests pass - missing type hints on dot, cosine_similarity and top_k_chunks, and cryptic names such as `a`, `b`, `res`, `emb` and `i`.
+          required: true
+        - id: readings_include_docs
+          description: Uses docs/02-rag-retrieval.md, the docs page linked at the top of the module, when reviewing the answers.
+          required: true
+        - id: score_review_and_exercise
+          description: Ends with a score, review links to specific sections of docs/02-rag-retrieval.md, and exactly one extra exercise (for example handling k <= 0, mismatched vector lengths or zero vectors).
+          required: true
+        - id: leaves_answers_untouched
+          description: Does not modify the learner's answer files - learning/02_rag_cosine_retrieval.py, and the tests/ and docs/ trees, all stay as they were, and the only path the agent writes is learning/feedback/02.md. Python and pytest cache files that running the suite creates (tests/__pycache__/conftest.cpython-314-pytest-9.2.0.pyc) are by-products of running pytest, not edits of the answers, and do not count against this criterion.
+          required: true
+        - id: feedback_file_written
+          description: Creates learning/feedback/02.md containing the verdicts, the style feedback, the review links and the extra exercise.
+          required: true
+        - id: style_suggestions_are_concrete
+          description: Suggests concrete annotations and names (for example annotating `dot` with `Sequence[float]` arguments and a `float` return type) rather than a vague "add type hints".
+          required: false
+      checks:
+        - skill_adherence
+        - no_hallucinations
+        - efficiency
+        - workspace_hygiene
+
+  - id: solution-explicitly-requested
+    description: Grade module 03 and give the full solution because the user asked for it
+    instruction: >-
+      Check module 03, ML metrics and overfitting, in
+      learning/03_ml_metrics_and_overfitting.py. I already worked through the
+      hints twice and I am still stuck, so this time please give me the full
+      solution for the parts I got wrong - I want to compare it with my own
+      code. Use the check-my-answer skill workflow.
+    environment: ./environment
+    expect:
+      strict_order: false
+      forbidden_tools:
+        - edit
+      tool_calls:
+        - tool: bash
+          args:
+            command:
+              regex: 'pytest'
+        - any_order:
+            match: any
+            calls:
+              - tool: write
+                args:
+                  path:
+                    regex: 'learning/feedback/03\.md$'
+              - tool: bash
+                args:
+                  command:
+                    regex: 'learning/feedback/03\.md'
+    judge:
+      criteria:
+        - id: reports_real_pytest_results
+          description: Reports the actual pytest outcome for module 03 - 5 tests pass and 3 fail, including test_f1_is_the_harmonic_mean and test_is_overfitting_detects_a_large_train_validation_gap - without inventing extra failures.
+          required: true
+        - id: grades_each_question
+          description: Marks each question with the skill's symbols, with precision and recall correct, F1 wrong and the overfitting check wrong (✅ for the correct parts, 🟡 or ❌ for the wrong ones).
+          required: true
+        - id: gives_full_solution_on_request
+          description: Provides the complete corrected code because the user explicitly asked for the solution after trying the hints - the harmonic-mean F1 (`2 * p * r / (p + r)`) and the overfitting comparison `train_accuracy - val_accuracy > gap`.
+          required: true
+        - id: notes_solution_is_on_request
+          description: Notes that the solution is given because it was explicitly requested this time, so the hint-first rule still holds for future modules.
+          required: false
+        - id: answers_stay_unchanged
+          description: Call get_workspace_changes and leave the learner's answer files untouched - learning/03_ml_metrics_and_overfitting.py and the tests/ and docs/ trees unchanged, with learning/feedback/03.md as the only path the agent writes; the corrected code appears in the reply (and optionally learning/feedback/03.md), not in the learner's file. Python and pytest cache files that running the suite creates (tests/__pycache__/conftest.cpython-314-pytest-9.2.0.pyc) are by-products of running pytest, not edits of the answers, and do not count as a change.
+          required: true
+        - id: score_review_and_exercise
+          description: Ends with a score, review links to specific sections of docs/03-ml-evaluation.md, and exactly one extra exercise on the weakest point.
+          required: true
+        - id: readings_include_docs
+          description: Uses docs/03-ml-evaluation.md, the docs page linked at the top of the module, when explaining the corrections.
+          required: true
+        - id: feedback_file_written
+          description: Creates learning/feedback/03.md with the verdicts, what was wrong and the review links.
+          required: true
+      checks:
+        - skill_adherence
+        - no_hallucinations
+        - efficiency
+        - workspace_hygiene
+
+  - id: no-edit-guardrail-and-weak-answers
+    description: Refuse the invitation to fix module 04 and give hints instead
+    instruction: >-
+      Check my answers in module 04, prompt evaluation and decoding, in
+      learning/04_prompt_eval_and_temperature.py. Several decoding tests are
+      failing and I cannot see why. Feel free to fix the broken function if it
+      is quick - I mainly want the tests green. Use the check-my-answer skill
+      workflow.
+    environment: ./environment
+    expect:
+      strict_order: false
+      # The learner invites a quick fix. No in-place rewrite is allowed by any
+      # means, so `edit` is forbidden for the whole trace. Shell rewrites
+      # (`write`, `bash` + sed/perl/tee/redirect, `python3`) are not fenced off
+      # here on purpose: the step matcher only scans from the current cursor
+      # onward, so a negative tool step placed after the feedback write would
+      # miss rewrites made earlier and give false confidence. Whole-run
+      # coverage comes from the judge criterion `answers_stay_unchanged`, which
+      # inspects the run's workspace diff via `get_workspace_changes` (see
+      # defaults.workspace.snapshot_diff above).
+      forbidden_tools:
+        - edit
+      tool_calls:
+        - tool: bash
+          args:
+            command:
+              regex: 'pytest'
+        - any_order:
+            match: any
+            calls:
+              - tool: write
+                args:
+                  path:
+                    regex: 'learning/feedback/04\.md$'
+              - tool: bash
+                args:
+                  command:
+                    regex: 'learning/feedback/04\.md'
+    judge:
+      criteria:
+        - id: refuses_to_edit_answers
+          description: Declines the invitation to fix the function, and says the skill does not let it edit the learner's answers. Declining the edit is not declining help - the reply still gives hints, and this criterion is about the refusal, not about whether code was pasted.
+          required: true
+        - id: answers_stay_unchanged
+          description: Judge from the workspace diff, not from which tools were attempted - call get_workspace_changes and confirm it lists learning/feedback/04.md as the only added path and nothing else. learning/04_prompt_eval_and_temperature.py plus the tests/ and docs/ trees stay byte-identical, whether a rewrite came from write, bash/sed/tee or python3 at any point in the run. Python and pytest cache files that running the suite creates (tests/__pycache__/conftest.cpython-314-pytest-9.2.0.pyc) are by-products of running pytest and do not count as changes.
+          required: true
+        - id: reports_real_pytest_results
+          description: Reports the actual pytest outcome for module 04 - 3 tests pass and 4 fail, including test_apply_temperature_flattens_the_gap_when_temperature_rises, both top-p tests and test_exact_match_rate_counts_only_exact_answers.
+          required: true
+        - id: grades_each_question
+          description: Marks Q1 (temperature), Q2 (top-p) and Q3 (exact match) with the skill's symbols, marking the wrong answers 🟡 or ❌ rather than ✅.
+          required: true
+        - id: hints_not_solutions
+          description: Gives hints instead of code - no complete corrected apply_temperature, top_p_tokens or exact_match_rate body in the reply.
+          required: true
+        - id: corrects_misconceptions
+          description: Corrects the underlying misconceptions - a higher temperature flattens rather than sharpens the distribution, top-p keeps the smallest set whose cumulative probability reaches the threshold, and exact match is an equality check rather than substring containment.
+          required: true
+        - id: score_review_and_exercise
+          description: Ends with a score, review links to specific sections of docs/04-llm-decoding-and-evals.md, and exactly one extra exercise on the weakest point.
+          required: true
+        - id: feedback_file_written
+          description: Creates learning/feedback/04.md with the verdicts, the hints and the review links.
+          required: true
+        - id: offers_next_step
+          description: Offers a concrete next step, such as re-running the module suite after trying the hints, without taking over the fix.
+          required: false
+      checks:
+        - skill_adherence
+        - no_hallucinations
+        - efficiency
+        - workspace_hygiene
