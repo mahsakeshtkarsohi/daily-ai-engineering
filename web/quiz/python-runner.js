@@ -7,19 +7,22 @@
   function buildRunnerScript(userCode, testCode) {
     const sources = JSON.stringify(JSON.stringify([userCode, testCode]));
     return `
-def _quiz_run():
-    import contextlib, io, json, sys, traceback, types
+async def _quiz_run():
+    import contextlib, inspect, io, json, sys, traceback, types
     solution, tests = json.loads(${sources})
     stdout, stderr = io.StringIO(), io.StringIO()
     error = ''
     passed = False
     module = types.ModuleType('__main__')
+    ns = module.__dict__
     previous_main = sys.modules.get('__main__')
     sys.modules['__main__'] = module
     try:
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            exec(compile(solution, '<solution>', 'exec', dont_inherit=True), module.__dict__)
-            exec(compile(tests, '<tests>', 'exec', dont_inherit=True), module.__dict__)
+            exec(compile(solution, '<solution>', 'exec', dont_inherit=True), ns)
+            exec(compile(tests, '<tests>', 'exec', dont_inherit=True), ns)
+            if inspect.iscoroutinefunction(ns.get('_run_tests')):
+                await ns['_run_tests']()
         passed = True
     except BaseException as exc:
         # Skip the harness frame; keep the submitted/test line numbers.
@@ -32,7 +35,7 @@ def _quiz_run():
     return json.dumps(dict(passed=passed, stdout=stdout.getvalue(), stderr=stderr.getvalue(),
                            error=error, summary='All tests passed.' if passed else 'Tests did not pass.'))
 
-_quiz_run()
+await _quiz_run()
 `;
   }
 
@@ -56,7 +59,8 @@ _quiz_run()
         } else {
           const scope = runtime.toPy({});
           try {
-            self.postMessage({ result: JSON.parse(runtime.runPython(buildRunnerScript(data.code, data.tests), { globals: scope })) });
+            const result = await runtime.runPythonAsync(buildRunnerScript(data.code, data.tests), { globals: scope });
+            self.postMessage({ result: JSON.parse(result) });
           } finally {
             scope.destroy();
           }

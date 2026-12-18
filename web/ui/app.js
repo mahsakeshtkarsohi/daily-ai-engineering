@@ -165,9 +165,14 @@
         open: () => {
           if (modules.length === 1) showModule(course, modules[0]);
           else {
-            const list = document.getElementById(`course-${course.id}`);
-            list?.focus();
-            list?.scrollIntoView({ block: 'nearest' });
+            const heading = document.getElementById(`course-${course.id}`);
+            if (!heading) return;
+            const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+            heading.focus({ preventScroll: true });
+            heading.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'instant' : 'smooth' });
+            if (!reducedMotion) heading.animate?.([
+              { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent' }
+            ], { duration: 1200, easing: 'ease-out' });
           }
         } });
       const moduleCards = modules.map(module => {
@@ -176,7 +181,8 @@
         const questions = getModuleQuestions(module);
         const code = questions.filter(question => getQuestionKind(question) === 'code').length;
         const open = () => showModule(course, module);
-        nodes.push({ id: module.id, prerequisites: [course.id, ...(module.prerequisites ?? []).filter(id => moduleIds.has(id))],
+        const prerequisites = (module.prerequisites ?? []).filter(id => moduleIds.has(id));
+        nodes.push({ id: module.id, prerequisites: prerequisites.length ? prerequisites : [course.id],
           title: module.title, subtitle: `${questions.length} questions · ${code} coding exercises`,
           best, status: graphStatus(true, best), open });
         return el('li', { class: 'module-row' },
@@ -192,7 +198,7 @@
         el('ul', { class: 'module-list' }, moduleCards)));
     }
     return [
-      hero('Learning catalog', 'Daily AI Engineering', 'Build Python APIs with FastAPI, starting with type hints and Pydantic.'),
+      hero('Learning catalog', 'Daily AI Engineering', 'Build Python APIs with FastAPI: start with type hints and Pydantic, then practice sync and async concurrency.'),
       roadmapPanel('course-roadmap', 'Course Roadmap', 'Select a course or module to start learning.',
         addTiers(nodes), node => node.open()),
       ...cards,
@@ -382,6 +388,7 @@
 
   function renderCodeProblem(question) {
     const examples = question.examples ?? [];
+    const references = question.references?.filter(ref => ref?.title && /^https:\/\/[^\s/]+/.test(ref.url));
     return el('div', { class: 'problem-pane' },
       el('div', { class: 'question-meta' }, pill(question.sectionTitle, 'accent'),
         question.difficulty ? pill(question.difficulty, `difficulty-${question.difficulty.toLowerCase()}`) : null, pill('Code')),
@@ -393,7 +400,8 @@
             example.explanation ? el('dt', {}, 'Explanation:') : null, example.explanation ? el('dd', {}, example.explanation) : null)))) : null,
       question.constraints?.length ? el('section', { class: 'problem-constraints' }, el('h3', {}, 'Constraints'),
         el('ul', { class: 'constraints-list' }, question.constraints.map(constraint => el('li', {}, constraint)))) : null,
-      el('aside', { class: 'problem-reference', 'aria-label': 'Reference' }, el('strong', {}, 'Docs: '), referenceLink(question.reference)));
+      el('aside', { class: 'problem-reference', 'aria-label': 'Reference' }, el('strong', {}, 'Docs: '),
+        el('span', { class: 'reference-links' }, (references?.length ? references : [question.reference]).map(referenceLink))));
   }
 
   function renderQuiz() {
